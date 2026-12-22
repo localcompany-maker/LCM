@@ -1,7 +1,7 @@
 # LCM handoff: AI-controlled character in Unity
 
 **Goal:** a local LLM (Ollama) controls a character in Unity.
-**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 37 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
+**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 40 checks outside Unity. The first live Unity test (commit `0f79502`) passed 4 of 5 steps. The fixes for the failed step have **not been run in Unity yet**. The AI command layer is not built.
 
 **Do this first**
 
@@ -36,6 +36,8 @@ Also added: a test runner in `tests~/`, and README updates.
 - **Ramp speed down over about 0.15 s when blocked,** instead of setting it to 0. An instant stop makes the feet jump, and the ramp covers only about 6 cm.
 - **After standing up, pass the old seat as `secondaryIgnoreRoot`** in the new `EvaluateSteering` overload. Drop it after about 2.5 s.
 - **Report `blocked`** after 1 s of continuous `outBlocked`, or after 8 s without getting at least 0.15 m closer than the closest point so far. A 3.5 s window gave up on 74 of 570 successful walks in the random rooms; this rule gave up on 5 and still caught all 30 stuck ones.
+- **Call `EvaluateSteering` every frame and `ResetCache` at each new movement command.** A scan is now spread over several frames, at most 4 casts in each.
+- **Report `blocked` at once when `DetourExhausted` is true.** No 1 s wait is needed.
 - **Keep your 0.3 s speed ramp.** Stride now follows speed exactly, so an instant speed change makes the feet jump.
 - **Treat `recommendedHipSlide` as a suggestion.** It can be non-zero even when the foot target is viable.
 - **Check seated actions.** `SelectViablePosture` now picks seated for foot targets at about 0.69–1.02 m with the default skeleton while standing (was about 0.54–1.31 m).
@@ -62,6 +64,7 @@ If something looks wrong, try these values first:
 | Too close to, or too far from, furniture | `ProbeRadii` | 0.24 / 0.27 / 0.27 m |
 | Weaves or turns too sharply | `SteerSmoothing` (lower is smoother) | 0.35 |
 | Takes long detours, or keeps changing side | `SameSideBonus` (higher commits more) | 0.50 |
+| Gives up too early, or walks along walls too long | `MaxDetour` | 3.5 m |
 | Reacts too late or too early | `ProbeRange` | 1.15 m |
 | Physics cost too high | `ObstacleScanInterval` (higher is cheaper) | 0.055 s |
 | Feet lag behind | `DefaultWalkLimbSpeed` | 5.5 m/s |
@@ -77,7 +80,7 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 - Feet still slide when turning on the spot.
 - Dead ends stop the character. Local steering can't solve them.
 - It can take a longer way around, or get stuck, in cluttered rooms.
-- Near obstacles it uses about 130–200 physics casts per second (17 at most in one scan), up from about 54. The first version of this branch used 240–480, and up to 36 in one scan.
+- Near obstacles it uses about 130–200 physics casts per second (17 at most in one scan, 4 at most in one frame), up from about 54. The first version of this branch used 240–480, and up to 36 in one scan.
 - Feet can slide at up to about 0.3 m/s for a moment while starting to walk.
 - Above about 1.45 m/s, the foot speed limit makes swinging feet lag.
 - `SmoothStepRotation` and `EvaluatePivotYaw` were not changed or tested.
@@ -121,6 +124,19 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 1. Results of the Unity tests in section 3, ideally with a short video.
 2. Frame time near obstacles, before and after.
 3. Whether 5.5 m/s causes overshoot on the physics joints.
+
+### Live test 1
+
+| Step | Result | Follow-up |
+|---|---|---|
+| Straight walk | Pass, 3.3–3.9 cm foot slide | The math and smoothing explain about 0.8 cm. The rest is probably the physics joints |
+| Wide wall | Fail, never blocked | Fixed: blocked after a 3.5 m detour, about 9 s in the test |
+| Table | Pass, 25 cm clearance | None |
+| Chair to bed | Pass | None |
+| Cluttered room | Pass, but 29.8 ms p95 | Casts spread over frames. They are unlikely to be the main cause, so measure the other parts |
+| Foot jump of 22–25 cm at the wall | Not reproduced; the math gives 3.8 cm | Log target, smoothed and joint positions |
+
+**The cost of `MaxDetour`:** in the 600 random rooms the character now reaches the goal in 560, down from 570, because it gives up on some long ways round.
 
 ## 6. Suggestions for the AI part
 

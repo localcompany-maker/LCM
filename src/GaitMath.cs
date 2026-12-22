@@ -15,6 +15,9 @@ namespace MotionMath
         // Fraction of the cycle each foot is planted. Stance is centred on phase PI, swing on phase 0.
         public const float StanceDuty = 0.60f;
 
+        // Only limits sudden speed changes, so the feet do not jump. A 0.3 s ramp to walking speed stays below it.
+        public const float MaxStrideChangePerSec = 9.0f;
+
         private float _gaitPhase;
         private float _strideLength;
         private bool _hasStride;
@@ -55,7 +58,8 @@ namespace MotionMath
 
             // Distance actually covered per cycle. Below the minimum cadence the stride shortens,
             // so planted feet still match ground speed.
-            _strideLength = forwardSpeed / strideFreq;
+            _strideLength = Mathf.MoveTowards(
+                _strideLength, forwardSpeed / strideFreq, MaxStrideChangePerSec * safeDt);
             _hasStride = true;
 
             if (_gaitPhase > Mathf.PI * 200f)

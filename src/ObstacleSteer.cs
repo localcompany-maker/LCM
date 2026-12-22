@@ -34,6 +34,38 @@ namespace MotionMath
         // Layers treated as obstacles. Excluding character layers saves time and buffer space.
         public int ObstacleLayers = ~0;
 
+        // How far to walk without getting closer to the goal before reporting blocked, in metres.
+        // Counted only while an obstacle is in the way. Raise it to allow longer ways around.
+        public float MaxDetour = 3.5f;
+
+        // Sphere casts made by the latest EvaluateSteering call (never more than 4), for profiling.
+        public int LastCastCount { get { return _castCount; } }
+
+        // True once MaxDetour is used up. Clears when the goal direction changes, the way clears, or on ResetCache.
+        public bool DetourExhausted { get { return _detourSpent; } }
+
+        private const int StageIdle = 0;
+        private const int StageEscape = 1;
+        private const int StageSlots = 2;
+        private const int StageConfirm = 3;
+        private const int SlotsPerFrame = 4;
+        private const float NewGoalDot = 0.94f; // about 20 degrees
+
+        private int _stage;
+        private int _step;
+        private Vector3 _scanDesired;
+        private Vector3 _scanNorm;
+        private bool _scanHasNorm;
+        private float _scanDist;
+        private int _scanHeight;
+        private int _castCount;
+
+        private float _detour;
+        private bool _detourSpent;
+        private bool _hasLastPos;
+        private Vector3 _lastPos;
+        private Vector3 _spentDir;
+
         private readonly float[] _slotClear = new float[8];
         private Transform _secondaryIgnoreRoot; // set only during the overload below
         private float _nextScanTime;
@@ -56,11 +88,18 @@ namespace MotionMath
             _cachedDist = -1f;
             _lastSide = 0;
             _keepSideUntil = 0f;
+            _stage = StageIdle;
+            _step = 0;
+            _detour = 0f;
+            _detourSpent = false;
+            _hasLastPos = false;
         }
 
         /// <summary>
-        /// Throttled (~18.2 Hz) obstacle evaluation returning a steered direction, braking scale [0..1],
-        /// and hard-block flag. Between scan ticks, returns cached steering state with zero PhysX calls.
+        /// Obstacle evaluation returning a steered direction, braking scale [0..1] and hard-block flag.
+        /// Call every frame. A scan starts every 0.055 s and is spread over several calls (at most 4 sphere
+        /// casts each); until it finishes, the previous result is returned.
+        /// Call ResetCache when a new movement command starts.
         /// </summary>
         public void EvaluateSteering(
             float nowTime,
@@ -87,137 +126,196 @@ namespace MotionMath
             }
             flatDesired.Normalize();
 
-            if (nowTime < _nextScanTime)
+            _castCount = 0;
+            if (_stage != StageIdle)
             {
-                outDir = _cachedHasSteer ? _cachedSteerDir : flatDesired;
-                outBrakeScale = _cachedBrakeScale;
-                outBlocked = _cachedBlocked;
-                outHitDist = _cachedDist;
-                return;
+                ContinueScan(nowTime, rootPos, floorY, currentForwardSpeed, selfRoot, ignoreRoot);
             }
-
-            _nextScanTime = nowTime + ObstacleScanInterval;
-            bool hadSteer = _cachedHasSteer;
-            Vector3 previousSteer = _cachedSteerDir;
-            _cachedBlocked = false;
-            _cachedBrakeScale = 1f;
-            _cachedHasSteer = false;
-            _cachedSteerDir = flatDesired;
-            _cachedDist = -1f;
-
-            Vector3 wallNormal = Vector3.zero;
-            Vector3 obsPoint;
-            Vector3 obsNormal;
-            float obsDist;
-            Collider obsCol;
-
-            if (ProbeForward3Height(rootPos, floorY, flatDesired, ProbeRange, selfRoot, ignoreRoot, out obsPoint, out obsNormal, out obsDist, out obsCol))
+            else if (nowTime >= _nextScanTime)
             {
-                Vector3 flatNorm = ComputeHorizontalOutwardNormal(rootPos, obsNormal, obsDist, obsCol);
-                bool hasFlatNorm = (flatNorm.sqrMagnitude > 0.0001f);
-                if (hasFlatNorm) flatNorm.Normalize();
-                wallNormal = flatNorm;
-
-                float intoDot = hasFlatNorm ? Vector3.Dot(flatDesired, flatNorm) : -1f;
-
-                if (hasFlatNorm && intoDot >= WallExitDotThreshold)
-                {
-                    // Desired heading moves away from or parallel to the obstacle: never lock out.
-                    if (obsDist < ClosePeelThreshold && intoDot < 0.25f)
-                    {
-                        Vector3 peel = flatDesired + flatNorm * 0.40f;
-                        peel.y = 0f;
-                        if (peel.sqrMagnitude > 0.0001f)
-                        {
-                            _cachedSteerDir = peel.normalized;
-                            _cachedHasSteer = true;
-                        }
-                    }
-                }
-                else
-                {
-                    // Heading into the obstacle: try +tangent, -tangent, then outward normal if clipped close.
-                    bool escaped = false;
-                    bool boxedIn = false;
-                    int obstacleHeight = _hitHeight;
-                    if (enableAvoidance && hasFlatNorm && obsDist < ClosePeelThreshold)
-                    {
-                        Vector3 escapeDir;
-                        if (TryCloseWallEscape(rootPos, floorY, flatDesired, flatNorm, selfRoot, ignoreRoot, out escapeDir))
-                        {
-                            _cachedSteerDir = escapeDir;
-                            _cachedHasSteer = true;
-                            escaped = true;
-                        }
-                        else
-                        {
-                            boxedIn = true; // every way out is blocked: skip the wider search
-                        }
-                    }
-
-                    // Not touching yet: arc around the obstacle before braking to a stop.
-                    if (!escaped && !boxedIn && enableAvoidance)
-                    {
-                        Vector3 steerDir;
-                        float steerClear;
-                        if (TryContextSteer(rootPos, floorY, flatDesired, flatNorm, hasFlatNorm, obsDist, obstacleHeight,
-                            selfRoot, ignoreRoot, out steerDir, out steerClear))
-                        {
-                            _cachedSteerDir = steerDir;
-                            _cachedHasSteer = true;
-                            _cachedDist = obsDist;
-                            // Slow to half speed near the obstacle to leave room to turn.
-                            _cachedBrakeScale = BrakeRamp(steerClear) * Mathf.Lerp(0.5f, 1f, BrakeRamp(obsDist));
-                            escaped = true;
-                        }
-                    }
-
-                    if (!escaped)
-                    {
-                        _cachedDist = obsDist;
-                        bool willBlock = (obsDist <= SafetyStopClearance + 0.03f)
-                            || (obsDist <= SafetyStopClearance + 0.08f && currentForwardSpeed < 0.12f);
-
-                        if (willBlock)
-                        {
-                            _cachedBlocked = true;
-                            _cachedBrakeScale = 0f;
-                        }
-                        else if (obsDist < SafetyBrakeStartDist)
-                        {
-                            _cachedBrakeScale = BrakeRamp(obsDist);
-                        }
-                    }
-                }
-            }
-            else if (nowTime > _keepSideUntil)
-            {
-                _lastSide = 0;
-            }
-
-            if (_cachedHasSteer)
-            {
-                _keepSideUntil = nowTime + SideMemorySeconds;
-                if (hadSteer)
-                {
-                    Vector3 mixed = Vector3.Lerp(previousSteer, _cachedSteerDir, SteerSmoothing);
-                    if (mixed.sqrMagnitude > 0.01f)
-                    {
-                        mixed.Normalize();
-                        // Never let smoothing between left and right point into the wall.
-                        float into = Vector3.Dot(mixed, wallNormal);
-                        if (into >= WallExitDotThreshold || into >= Vector3.Dot(_cachedSteerDir, wallNormal))
-                        {
-                            _cachedSteerDir = mixed;
-                        }
-                    }
-                }
+                _nextScanTime = nowTime + ObstacleScanInterval;
+                StartScan(nowTime, rootPos, floorY, flatDesired, currentForwardSpeed, enableAvoidance, selfRoot, ignoreRoot);
             }
 
             outDir = _cachedHasSteer ? _cachedSteerDir : flatDesired;
             outBrakeScale = _cachedBrakeScale;
             outBlocked = _cachedBlocked;
             outHitDist = _cachedDist;
+        }
+
+        private void StartScan(
+            float nowTime, Vector3 rootPos, float floorY, Vector3 desired, float speed, bool enableAvoidance,
+            Transform selfRoot, Transform ignoreRoot)
+        {
+            Vector3 moved = _hasLastPos ? rootPos - _lastPos : Vector3.zero;
+            moved.y = 0f;
+            _lastPos = rootPos;
+            _hasLastPos = true;
+
+            Vector3 obsPoint;
+            Vector3 obsNormal;
+            float obsDist;
+            Collider obsCol;
+            if (!ProbeForward3Height(rootPos, floorY, desired, ProbeRange, selfRoot, ignoreRoot, out obsPoint, out obsNormal, out obsDist, out obsCol))
+            {
+                if (nowTime > _keepSideUntil)
+                {
+                    _lastSide = 0;
+                    _detour = 0f;
+                    _detourSpent = false;
+                }
+                FinishScan(nowTime, false, desired, 1f, false, -1f);
+                return;
+            }
+
+            _scanDesired = desired;
+            _scanDist = obsDist;
+            _scanHeight = _hitHeight;
+            _scanNorm = ComputeHorizontalOutwardNormal(rootPos, obsNormal, obsDist, obsCol);
+            _scanHasNorm = _scanNorm.sqrMagnitude > 0.0001f;
+            if (_scanHasNorm) _scanNorm.Normalize();
+
+            float intoDot = _scanHasNorm ? Vector3.Dot(desired, _scanNorm) : -1f;
+            if (_scanHasNorm && intoDot >= WallExitDotThreshold)
+            {
+                // Desired heading moves away from or parallel to the obstacle: never lock out.
+                Vector3 peel = desired + _scanNorm * 0.40f;
+                bool usePeel = obsDist < ClosePeelThreshold && intoDot < 0.25f && peel.sqrMagnitude > 0.0001f;
+                FinishScan(nowTime, usePeel, usePeel ? peel.normalized : desired, 1f, false, -1f);
+                return;
+            }
+
+            // Distance walked minus progress toward the goal, while something is in the way.
+            _detour = Mathf.Max(0f, _detour + moved.magnitude - Vector3.Dot(moved, desired));
+            if (_detourSpent && Vector3.Dot(desired, _spentDir) < NewGoalDot)
+            {
+                _detourSpent = false;
+                _detour = 0f;
+            }
+            if (!_detourSpent && _detour > MaxDetour)
+            {
+                _detourSpent = true;
+                _spentDir = desired;
+            }
+            if (_detourSpent)
+            {
+                FinishScan(nowTime, false, desired, 0f, true, obsDist);
+                return;
+            }
+
+            if (!enableAvoidance)
+            {
+                FinishBraking(nowTime, speed);
+                return;
+            }
+            _step = 0;
+            _stage = (_scanHasNorm && obsDist < ClosePeelThreshold) ? StageEscape : StageSlots;
+        }
+
+        /// <summary>
+        /// One slice of a running scan: one escape direction, 4 headings, or one confirmation.
+        /// </summary>
+        private void ContinueScan(
+            float nowTime, Vector3 rootPos, float floorY, float speed, Transform selfRoot, Transform ignoreRoot)
+        {
+            if (_stage == StageEscape)
+            {
+                // Clipped close: try both tangents, then straight out.
+                Vector3 dir = EscapeDir(_step);
+                Vector3 ep;
+                Vector3 en;
+                float ed;
+                Collider ec;
+                if (!ProbeForward3Height(rootPos, floorY, dir, 0.70f, selfRoot, ignoreRoot, out ep, out en, out ed, out ec) || ed > 0.35f)
+                {
+                    FinishScan(nowTime, true, dir, 1f, false, -1f);
+                }
+                else if (++_step >= 3)
+                {
+                    FinishBraking(nowTime, speed); // every way out is blocked
+                }
+                return;
+            }
+
+            if (_stage == StageSlots)
+            {
+                // Check each heading only at the height where the obstacle was hit. A hip-only check
+                // would miss low tables. The best headings are then confirmed at the other two heights.
+                int end = _step + SlotsPerFrame;
+                for (; _step < end; _step++)
+                {
+                    _slotClear[_step] = ProbeClearance(_scanHeight, ProbeRange, rootPos, floorY,
+                        SlotDir(_scanDesired, _step), selfRoot, ignoreRoot);
+                }
+                if (_step >= _slotClear.Length)
+                {
+                    _stage = StageConfirm;
+                    _step = 0;
+                }
+                return;
+            }
+
+            float straightScore = (_scanDist > MinSlotClearance) ? SlotScore(1f, _scanDist) : 0f;
+            int best = PickSlot(straightScore);
+            if (best >= 0)
+            {
+                Vector3 dir = SlotDir(_scanDesired, best);
+                float clear = _slotClear[best];
+                for (int h = 0; h < 3; h++)
+                {
+                    if (h != _scanHeight) clear = ProbeClearance(h, clear, rootPos, floorY, dir, selfRoot, ignoreRoot);
+                }
+                if (clear > MinSlotClearance)
+                {
+                    _lastSide = SlotSide(best);
+                    FinishSteer(nowTime, BendAlongWall(dir), clear);
+                    return;
+                }
+                _slotClear[best] = 0f; // blocked at another height: try the next best
+                if (++_step < MaxConfirmedSlots) return;
+            }
+
+            if (straightScore > 0f) FinishSteer(nowTime, _scanDesired, _scanDist);
+            else FinishBraking(nowTime, speed);
+        }
+
+        private void FinishSteer(float nowTime, Vector3 dir, float clear)
+        {
+            // Slow to half speed near the obstacle to leave room to turn.
+            float brake = BrakeRamp(clear) * Mathf.Lerp(0.5f, 1f, BrakeRamp(_scanDist));
+            FinishScan(nowTime, true, dir, brake, false, _scanDist);
+        }
+
+        private void FinishBraking(float nowTime, float speed)
+        {
+            bool block = (_scanDist <= SafetyStopClearance + 0.03f)
+                || (_scanDist <= SafetyStopClearance + 0.08f && speed < 0.12f);
+            FinishScan(nowTime, false, _scanDesired, block ? 0f : BrakeRamp(_scanDist), block, _scanDist);
+        }
+
+        private void FinishScan(float nowTime, bool hasSteer, Vector3 dir, float brake, bool blocked, float dist)
+        {
+            if (hasSteer)
+            {
+                _keepSideUntil = nowTime + SideMemorySeconds;
+                if (_cachedHasSteer)
+                {
+                    Vector3 mixed = Vector3.Lerp(_cachedSteerDir, dir, SteerSmoothing);
+                    if (mixed.sqrMagnitude > 0.01f)
+                    {
+                        mixed.Normalize();
+                        // Never let smoothing between left and right point into the wall.
+                        float into = _scanHasNorm ? Vector3.Dot(mixed, _scanNorm) : 0f;
+                        if (into >= WallExitDotThreshold || into >= Vector3.Dot(dir, _scanNorm)) dir = mixed;
+                    }
+                }
+            }
+            _cachedHasSteer = hasSteer;
+            _cachedSteerDir = dir;
+            _cachedBrakeScale = brake;
+            _cachedBlocked = blocked;
+            _cachedDist = dist;
+            _stage = StageIdle;
         }
 
         /// <summary>
@@ -300,6 +398,7 @@ namespace MotionMath
             ref Collider bestCol)
         {
             bool found = false;
+            _castCount++;
             Vector3 origin = new Vector3(rootPos.x, floorY + ProbeHeights[hIdx], rootPos.z);
             int hitCount = Physics.SphereCastNonAlloc(
                 origin, ProbeRadii[hIdx], dir, _hitBuf, maxRange, ObstacleLayers, QueryTriggerInteraction.Ignore);
@@ -423,80 +522,45 @@ namespace MotionMath
         }
 
         /// <summary>
-        /// Scores the desired heading and 8 headings around it by closeness to the goal times free
-        /// distance, then bends the winner parallel to the wall as it gets near.
-        /// Each heading is first checked only at the height where the obstacle was hit (a hip-only check
-        /// would miss low tables). The best ones are then confirmed at the other two heights.
-        /// Adds 10 to 14 sphere casts per scan, only while something is ahead.
+        /// Best heading by closeness to the goal times free distance, or -1 if straight ahead is better.
         /// </summary>
-        private bool TryContextSteer(
-            Vector3 rootPos,
-            float floorY,
-            Vector3 desiredDir,
-            Vector3 flatNorm,
-            bool hasFlatNorm,
-            float obsDist,
-            int obstacleHeight,
-            Transform selfRoot,
-            Transform ignoreRoot,
-            out Vector3 steerDir,
-            out float steerClear)
+        private int PickSlot(float straightScore)
         {
-            steerDir = desiredDir;
-            steerClear = obsDist;
-            float straightScore = (obsDist > MinSlotClearance) ? SlotScore(1f, obsDist) : 0f;
-
-            for (int i = 0; i < 8; i++)
+            int best = -1;
+            float bestScore = straightScore;
+            for (int i = 0; i < _slotClear.Length; i++)
             {
-                _slotClear[i] = ProbeClearance(obstacleHeight, ProbeRange, rootPos, floorY,
-                    SlotDir(desiredDir, i), selfRoot, ignoreRoot);
+                if (_slotClear[i] <= MinSlotClearance) continue;
+                float score = SlotScore(Mathf.Cos(SlotAngles[i / 2] * Mathf.Deg2Rad), _slotClear[i]);
+                if (SlotSide(i) == _lastSide) score += SameSideBonus;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = i;
+                }
             }
+            return best;
+        }
 
-            for (int attempt = 0; attempt < MaxConfirmedSlots; attempt++)
-            {
-                int best = -1;
-                float bestScore = straightScore;
-                for (int i = 0; i < 8; i++)
-                {
-                    if (_slotClear[i] <= MinSlotClearance) continue;
-                    float score = SlotScore(Mathf.Cos(SlotAngles[i / 2] * Mathf.Deg2Rad), _slotClear[i]);
-                    if (SlotSide(i) == _lastSide) score += SameSideBonus;
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        best = i;
-                    }
-                }
-                if (best < 0) return straightScore > 0f;
+        // Turns a heading parallel to the wall as the wall gets near.
+        private Vector3 BendAlongWall(Vector3 dir)
+        {
+            if (!_scanHasNorm) return dir;
+            float inward = Vector3.Dot(dir, _scanNorm);
+            if (inward >= 0f) return dir;
+            float keep = Mathf.Clamp01((_scanDist - WallFollowDist) / WallFollowBlend);
+            Vector3 bent = dir - _scanNorm * (inward * (1f - keep));
+            return (bent.sqrMagnitude > 0.0001f) ? bent.normalized : dir;
+        }
 
-                Vector3 dir = SlotDir(desiredDir, best);
-                float clear = _slotClear[best];
-                for (int h = 0; h < 3; h++)
-                {
-                    if (h != obstacleHeight) clear = ProbeClearance(h, clear, rootPos, floorY, dir, selfRoot, ignoreRoot);
-                }
-                if (clear <= MinSlotClearance)
-                {
-                    _slotClear[best] = 0f; // blocked at another height: try the next best
-                    continue;
-                }
-
-                steerDir = dir;
-                steerClear = clear;
-                _lastSide = SlotSide(best);
-                if (hasFlatNorm)
-                {
-                    float inward = Vector3.Dot(steerDir, flatNorm);
-                    if (inward < 0f)
-                    {
-                        float keep = Mathf.Clamp01((obsDist - WallFollowDist) / WallFollowBlend);
-                        Vector3 bent = steerDir - flatNorm * (inward * (1f - keep));
-                        if (bent.sqrMagnitude > 0.0001f) steerDir = bent.normalized;
-                    }
-                }
-                return true;
-            }
-            return straightScore > 0f;
+        private Vector3 EscapeDir(int step)
+        {
+            if (step == 2) return _scanNorm;
+            Vector3 tang = Vector3.ProjectOnPlane(_scanDesired, _scanNorm);
+            tang.y = 0f;
+            tang = (tang.sqrMagnitude > 0.01f) ? tang.normalized : Vector3.Cross(Vector3.up, _scanNorm).normalized;
+            if (step == 1) tang = -tang;
+            return (tang + _scanNorm * 0.55f).normalized;
         }
 
         // Slots alternate left, right, outward from the goal direction.
@@ -528,49 +592,6 @@ namespace MotionMath
             Collider c = null;
             return ProbeHeight(hIdx, rootPos, floorY, dir, range, selfRoot, ignoreRoot, ref p, ref n, ref d, ref c)
                 ? d : range;
-        }
-
-        private bool TryCloseWallEscape(
-            Vector3 rootPos,
-            float floorY,
-            Vector3 desiredDir,
-            Vector3 flatNorm,
-            Transform selfRoot,
-            Transform ignoreRoot,
-            out Vector3 escapeDir)
-        {
-            Vector3 tang = Vector3.ProjectOnPlane(desiredDir, flatNorm);
-            tang.y = 0f;
-            Vector3 tangDir = (tang.sqrMagnitude > 0.01f)
-                ? tang.normalized
-                : Vector3.Cross(Vector3.up, flatNorm).normalized;
-
-            Vector3 esc1 = (tangDir + flatNorm * 0.55f).normalized;
-            Vector3 esc2 = (-tangDir + flatNorm * 0.55f).normalized;
-
-            Vector3 ep;
-            Vector3 en;
-            float ed;
-            Collider ec;
-
-            if (!ProbeForward3Height(rootPos, floorY, esc1, 0.70f, selfRoot, ignoreRoot, out ep, out en, out ed, out ec) || ed > 0.35f)
-            {
-                escapeDir = esc1;
-                return true;
-            }
-            if (!ProbeForward3Height(rootPos, floorY, esc2, 0.70f, selfRoot, ignoreRoot, out ep, out en, out ed, out ec) || ed > 0.35f)
-            {
-                escapeDir = esc2;
-                return true;
-            }
-            if (!ProbeForward3Height(rootPos, floorY, flatNorm, 0.70f, selfRoot, ignoreRoot, out ep, out en, out ed, out ec) || ed > 0.35f)
-            {
-                escapeDir = flatNorm;
-                return true;
-            }
-
-            escapeDir = desiredDir;
-            return false;
         }
 
         private static bool IsChildOf(Transform candidate, Transform root)

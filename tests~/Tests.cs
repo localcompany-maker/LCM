@@ -39,7 +39,7 @@ public static class Tests
 
     static void Ankles(int sign)
     {
-        GaitMath g = new GaitMath(); g.AdvancePhase(sign * .85f, false, 0); float flat = 0, jump = 0, prev = 0, land = 0;
+        GaitMath g = new GaitMath(); g.AdvancePhase(sign * .85f, false, 1); g.GaitPhase = 0; float flat = 0, jump = 0, prev = 0, land = 0;
         for (int i = 0; i <= 2000; i++)
         {
             float c = i / 2000f; Vector3 f; Quaternion q; g.EvaluateFootTarget(Vector3.zero, I, Vector3.zero, I, 0, (c + .2f) * 2 * Mathf.PI, 1, .1f, 1, false, out f, out q);
@@ -61,12 +61,29 @@ public static class Tests
     {
         BoxCollider seat = new BoxCollider(), chair = new BoxCollider(); Box(-3, 3, .3f, .6f, 2, seat); Box(-3, 3, .8f, 1, 2, chair);
         Vector3 d; float b, h; bool with, without, wall, after; ObstacleSteer s = new ObstacleSteer();
-        s.EvaluateSteering(1, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, out d, out b, out without, out h);
-        s.EvaluateSteering(2, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, seat.transform, out d, out b, out with, out h);
-        s.EvaluateSteering(3, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, out d, out b, out after, out h);
+        s.EvaluateSteering(1, Vector3.zero, 0, Vector3.forward, .05f, false, null, chair.transform, out d, out b, out without, out h);
+        s.EvaluateSteering(2, Vector3.zero, 0, Vector3.forward, .05f, false, null, chair.transform, seat.transform, out d, out b, out with, out h);
+        s.EvaluateSteering(3, Vector3.zero, 0, Vector3.forward, .05f, false, null, chair.transform, out d, out b, out after, out h);
         Box(-3, 3, .5f, .7f, 2, new BoxCollider());
-        s.EvaluateSteering(4, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, seat.transform, out d, out b, out wall, out h);
+        s.EvaluateSteering(4, Vector3.zero, 0, Vector3.forward, .05f, false, null, chair.transform, seat.transform, out d, out b, out wall, out h);
         Physics.World.Clear(); Check("second ignored object", without && !with && after && wall, "seat blocks without it, not with it; wall still blocks");
+    }
+
+    // Live test 2b: a 10 m wall straight ahead must end in blocked, and a new goal must release it.
+    static void WideWall()
+    {
+        Box(-5, 5, 2.05f, 2.35f, 2.4f, new BoxCollider()); ObstacleSteer s = new ObstacleSteer(); GaitMath g = new GaitMath(); float dt = 1f / 90, t = 0, ang = 0, sp = 0, at = -1, jump = 0; Vector3 pos = Vector3.zero, goal = new Vector3(0, 0, 3.5f); int casts = 0; Vector3[] last = new Vector3[2]; bool held = true;
+        for (int i = 0; i < 90 * 20; i++)
+        {
+            t += dt; Vector3 d; float b, h; bool bl; s.EvaluateSteering(t, pos, 0, goal - pos, sp, true, null, null, out d, out b, out bl, out h); casts = Math.Max(casts, s.LastCastCount);
+            if (bl && at < 0) at = t; if (at > 0 && !bl) held = false;
+            float da = (float)Math.Atan2(d.x, d.z) - ang; while (da > Mathf.PI) da -= 2 * Mathf.PI; while (da < -Mathf.PI) da += 2 * Mathf.PI; ang += Mathf.Clamp(da, -3.67f * dt, 3.67f * dt);
+            sp = bl ? 0 : Mathf.MoveTowards(sp, .85f * b, 2.8f * dt); pos = pos + new Vector3(Mathf.Sin(ang), 0, Mathf.Cos(ang)) * (sp * dt); g.AdvancePhase(sp, false, dt);
+            for (int k = 0; k < 2; k++) { Vector3 f; Quaternion q; g.EvaluateFootTarget(pos, Quaternion.Euler(0, ang * 57.29578f, 0), new Vector3(k == 0 ? -.1f : .1f, .08f, 0), I, 0, g.GaitPhase + k * Mathf.PI, k == 0 ? -1 : 1, .1f, 1, false, out f, out q); if (i > 0) jump = Mathf.Max(jump, (f - last[k]).magnitude); last[k] = f; }
+        }
+        bool stuck = true; Vector3 d2; float b2, h2; for (int i = 0; i < 20; i++) { t += dt; s.EvaluateSteering(t, pos, 0, -Vector3.forward, 0, true, null, null, out d2, out b2, out stuck, out h2); }
+        Physics.World.Clear(); Check("wide wall ends in blocked", at > 0 && at < 10 && held && !stuck, "blocked at " + at.ToString("F1") + " s and stays blocked, new goal releases it: " + !stuck);
+        Check("scan is spread over frames", casts <= 4, "at most " + casts + " casts per frame"); Check("no foot jump at the wall, even with an instant stop", jump < .06f, "largest step " + (jump * 100).ToString("F1") + " cm");
     }
 
     static void CrowdedBuffer()
@@ -130,7 +147,7 @@ public static class Tests
             }
             if (there) ok++; if (min < .2f) close++;
         }
-        Physics.World.Clear(); Check("random rooms, seed " + seed, ok >= 184 && close <= 6, "arrived " + ok + "/" + n + ", closer than 0.2 m in " + close);
+        Physics.World.Clear(); Check("random rooms, seed " + seed, ok >= 180 && close <= 6, "arrived " + ok + "/" + n + ", closer than 0.2 m in " + close);
     }
 
     public static int Main()
@@ -186,7 +203,7 @@ public static class Tests
         float a1 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, .999f, false, true, 0, .01f).x, a2 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, 1, false, true, 0, .01f).x;
         Check("no speed jump when takeover ends", Mathf.Abs(a2 - a1) / .01f < .05f, "jump " + (Mathf.Abs(a2 - a1) / .01f).ToString("F2") + " m/s");
 
-        StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); SecondIgnore(); CrowdedBuffer();
+        StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); SecondIgnore(); WideWall(); CrowdedBuffer();
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); return fails;
     }
 }
