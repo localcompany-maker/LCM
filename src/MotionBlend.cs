@@ -46,7 +46,9 @@ namespace MotionMath
             Vector3 nextPos = Vector3.Lerp(currentPos, targetPos, alpha);
             Vector3 delta = nextPos - currentPos;
 
-            float limbCap = (isWalkingLimb && ramp >= 1f) ? DefaultWalkLimbSpeed : DefaultMaxLimbSpeed;
+            float limbCap = isWalkingLimb
+                ? Mathf.Lerp(DefaultMaxLimbSpeed, DefaultWalkLimbSpeed, ramp)
+                : DefaultMaxLimbSpeed;
             float baseCap = isCoreController ? DefaultMaxCoreSpeed : limbCap;
             float speedLimit = (maxSpeedOverride > 0f) ? Mathf.Min(maxSpeedOverride, baseCap) : baseCap;
 

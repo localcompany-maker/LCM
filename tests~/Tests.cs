@@ -21,10 +21,53 @@ public static class Tests
         Check("planted foot does not slide, v=" + v + (style ? " stylized" : ""), worst < 0.03f, "slide " + worst.ToString("F3") + " m/s, swing peak " + peak.ToString("F2"));
     }
 
+    // Speed ramps 0 to 0.85 m/s over 0.3 s, as the real controller does.
+    static void StartUp(int sign)
+    {
+        GaitMath g = new GaitMath(); float dt = 1f / 90, z = 0, worst = 0; Vector3[] last = new Vector3[2];
+        for (int i = 0; i < 90; i++)
+        {
+            float v = sign * .85f * Mathf.Clamp01(i * dt / .3f); z += v * dt; g.AdvancePhase(v, false, dt);
+            for (int k = 0; k < 2; k++)
+            {
+                Vector3 f; Quaternion q; g.EvaluateFootTarget(new Vector3(0, 0, z), I, new Vector3(0, .08f, 0), I, 0, g.GaitPhase + k * Mathf.PI, 1, .1f, 1, false, out f, out q);
+                if (i > 0 && f.y < .0801f && last[k].y < .0801f) worst = Mathf.Max(worst, Mathf.Abs(f.z - last[k].z) / dt); last[k] = f;
+            }
+        }
+        Check("starting to walk" + (sign < 0 ? " backward" : "") + ": little foot slide", worst < .35f, "worst " + worst.ToString("F2") + " m/s");
+    }
+
+    static void Ankles(int sign)
+    {
+        GaitMath g = new GaitMath(); g.AdvancePhase(sign * .85f, false, 0); float flat = 0, jump = 0, prev = 0, land = 0;
+        for (int i = 0; i <= 2000; i++)
+        {
+            float c = i / 2000f; Vector3 f; Quaternion q; g.EvaluateFootTarget(Vector3.zero, I, Vector3.zero, I, 0, (c + .2f) * 2 * Mathf.PI, 1, .1f, 1, false, out f, out q);
+            float deg = 2 * (float)Math.Asin(q.x) * 57.3f; if (c > .11f && c < .49f) flat = Mathf.Max(flat, Mathf.Abs(deg));
+            if (i > 0) jump = Mathf.Max(jump, Mathf.Abs(deg - prev)); prev = deg; if (i == 1999) land = deg;
+        }
+        Check("ankle flat in mid-stance" + (sign < 0 ? ", backward" : ""), flat < .05f && jump < .3f && land * sign < 0, "mid-stance " + flat.ToString("F1") + " deg, landing " + land.ToString("F0") + " deg, largest step " + jump.ToString("F2"));
+    }
+
+    static void SideMesh()
+    {
+        MeshCollider m = new MeshCollider(); m.min = new Vector3(.1f, 0, .1f); m.max = new Vector3(1, 2, 1); Physics.World.Add(m); Vector3 p, n; float d; Collider c;
+        bool side = new ObstacleSteer().ProbeForward3Height(Vector3.zero, 0, Vector3.forward, 1.15f, null, null, out p, out n, out d, out c); Physics.World.Clear();
+        Check("non-convex corner off to the side is seen", side, "hit " + side);
+    }
+
+    static void CrowdedBuffer()
+    {
+        Transform self = new Transform(); for (int i = 0; i < 60; i++) { BoxCollider b = new BoxCollider(); b.transform = self; Box(-.1f, .1f, -.1f, .1f, 2, b); }
+        Box(-1, 1, .9f, 1.1f, 2, new BoxCollider()); Vector3 p, n; float d; Collider c;
+        bool hit = new ObstacleSteer().ProbeForward3Height(Vector3.zero, 0, Vector3.forward, 1.15f, self, null, out p, out n, out d, out c); Physics.World.Clear();
+        Check("wall is seen behind 60 own colliders", hit, "hit " + hit);
+    }
+
     static void Box(float x0, float x1, float z0, float z1, float h, Collider c)
     { c.min = new Vector3(x0, 0, z0); c.max = new Vector3(x1, h, z1); Physics.World.Add(c); }
 
-    // Walk to a goal; the heading turns at 240 deg/s, movement follows the heading.
+    // Walk to a goal; the heading turns at 210 deg/s, movement follows the heading.
     static void Walk(string name, Vector3 pos, Vector3 goal, bool expectArrive)
     {
         ObstacleSteer s = new ObstacleSteer(); float dt = 1f / 90, t = 0, min = 9, ang = (float)Math.Atan2(goal.x - pos.x, goal.z - pos.z), turn = 0; int flips = 0, lastSign = 0;
@@ -34,7 +77,7 @@ public static class Tests
             t += dt; Vector3 d, to = goal - pos; float b, hd; bool bl;
             s.EvaluateSteering(t, pos, 0, to, speed, true, null, null, out d, out b, out bl, out hd);
             float da = (float)Math.Atan2(d.x, d.z) - ang; while (da > Mathf.PI) da -= 2 * Mathf.PI; while (da < -Mathf.PI) da += 2 * Mathf.PI;
-            float step = Mathf.Clamp(da, -4.19f * dt, 4.19f * dt); ang += step; turn += Mathf.Abs(step);
+            float step = Mathf.Clamp(da, -3.67f * dt, 3.67f * dt); ang += step; turn += Mathf.Abs(step);
             int sg = Mathf.Abs(da) > .2f ? Math.Sign(da) : 0; if (sg != 0) { if (lastSign != 0 && sg != lastSign) flips++; lastSign = sg; }
             speed = 1.2f * b; pos = pos + new Vector3(Mathf.Sin(ang), 0, Mathf.Cos(ang)) * (speed * dt);
             foreach (Collider c in Physics.World) { Vector3 p = new Vector3(pos.x, .3f, pos.z); min = Mathf.Min(min, (p - c.Nearest(p)).magnitude); }
@@ -87,10 +130,23 @@ public static class Tests
         Check("suggested hip slide reaches comfort window", worstSlide < .001f, "error " + worstSlide.ToString("F4") + " m");
         Check("clamped foot keeps height, no jumps", band && maxJump < .02f, "largest step " + maxJump.ToString("F3") + " m");
 
+        r.EvaluateFootTargetViability(1, hip, Vector3.forward, new Vector3(0, 1.1f, -1), out c2, out sl);
+        Check("hip slide for a target behind is the short way", sl.z < 0 && sl.z > -.3f, sl.z.ToString("F2") + " m");
+
         float lo, hi; r.EstimateSeatedFootBand(out lo, out hi);
         r.UpdateSkeletonMetrics(0, new Vector3(0, .5f, 0), new Vector3(0, .71f, 0), new Vector3(0, .86f, 0), new Vector3(0, 1.04f, 0), new Vector3(0, 1.16f, 0), .42f, .40f, .28f, .25f);
         bool agree = true; for (float y = .2f; y < 1.4f; y += .01f) agree &= (r.SelectViablePosture(y, true) == 1) == (y >= .71f && y <= 1.04f);
         Check("posture choice matches seated reach band", agree, "standing estimate " + lo.ToString("F2") + "-" + hi.ToString("F2") + " m");
+        Check("posture choice does not depend on current posture", new ReachSolver().SelectViablePosture(.7f, false) == r.SelectViablePosture(.7f, false), "hand target at 0.70 m");
+        r.UpdateSkeletonMetrics(0, new Vector3(0, .72f, 0), new Vector3(0, .93f, 0), new Vector3(0, 1.08f, 0), new Vector3(0, 1.26f, 0), new Vector3(0, 1.38f, 0), .42f, .40f, .28f, .25f, ReachSolver.PostureSeated);
+        r.EstimateSeatedFootBand(out lo, out hi); Check("tall stool uses the live seated band", Mathf.Abs(lo - .93f) < .001f && Mathf.Abs(hi - 1.26f) < .001f, lo.ToString("F2") + "-" + hi.ToString("F2") + " m");
+        r.UpdateSkeletonMetrics(0, new Vector3(0, .3f, 0), new Vector3(0, .32f, 0), new Vector3(0, .34f, 0), new Vector3(0, .36f, 0), new Vector3(0, .38f, 0), .42f, .40f, .28f, .25f, ReachSolver.PostureReclined);
+        r.EstimateSeatedFootBand(out lo, out hi); Check("reclined still estimates a normal chair", Mathf.Abs(lo - .69f) < .001f && Mathf.Abs(hi - 1.02f) < .001f, lo.ToString("F2") + "-" + hi.ToString("F2") + " m");
+
+        float a1 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, .999f, false, true, 0, .01f).x, a2 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, 1, false, true, 0, .01f).x;
+        Check("no speed jump when takeover ends", Mathf.Abs(a2 - a1) / .01f < .05f, "jump " + (Mathf.Abs(a2 - a1) / .01f).ToString("F2") + " m/s");
+
+        StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); CrowdedBuffer();
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); return fails;
     }
 }

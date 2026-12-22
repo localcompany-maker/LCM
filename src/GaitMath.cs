@@ -14,8 +14,6 @@ namespace MotionMath
 
         // Fraction of the cycle each foot is planted. Stance is centred on phase PI, swing on phase 0.
         public const float StanceDuty = 0.60f;
-        // Limits how fast stride length may change, so an abrupt stop or start does not snap the feet.
-        public const float MaxStrideChangePerSec = 3.0f;
 
         private float _gaitPhase;
         private float _strideLength;
@@ -44,19 +42,20 @@ namespace MotionMath
 
         /// <summary>
         /// Advances the gait cycle matched to forward ground speed and full 2-step stride length.
+        /// Pass a smoothed speed (about 0.3 s ramps): stride follows it exactly, with no extra lag.
         /// Phase convention: cos(phase) = +1 at left mid-swing, -1 at left mid-stance.
         /// Left heel-strike is at 0.4 PI and left toe-off at 1.6 PI (60% stance).
         /// </summary>
         public float AdvancePhase(float forwardSpeed, bool stylizedWalk, float dt)
         {
+            float safeDt = Mathf.Max(0f, dt);
             float fullStride = stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength;
             float strideFreq = Mathf.Max(MinStrideFrequencyHz, Mathf.Abs(forwardSpeed) / fullStride);
-            _gaitPhase += strideFreq * Mathf.PI * 2f * dt;
+            _gaitPhase += strideFreq * Mathf.PI * 2f * safeDt;
 
             // Distance actually covered per cycle. Below the minimum cadence the stride shortens,
             // so planted feet still match ground speed.
-            _strideLength = Mathf.MoveTowards(
-                _strideLength, forwardSpeed / strideFreq, MaxStrideChangePerSec * Mathf.Max(0f, dt));
+            _strideLength = forwardSpeed / strideFreq;
             _hasStride = true;
 
             if (_gaitPhase > Mathf.PI * 200f)
@@ -140,9 +139,6 @@ namespace MotionMath
             out Quaternion footRot)
         {
             float inten = Mathf.Clamp01(intensity);
-            float s = Mathf.Sin(legPhase);
-            float c = Mathf.Cos(legPhase);
-
             // Callers that drive GaitPhase directly get the nominal stride.
             float stride = _hasStride
                 ? _strideLength
@@ -173,12 +169,19 @@ namespace MotionMath
             footPos = rootPos + rootYaw * local;
             footPos.y = floorY + neutralFootLocal.y + liftY;
 
-            // Ankle pitch: toes up (-pitch) into heel-strike, flat in mid-stance, heel up (+pitch) on toe-off.
-            float strikeWindow = Mathf.Clamp01(s) * Mathf.Clamp01((c + 0.35f) / 1.35f);
-            float pushWindow = Mathf.Clamp01(-s) * Mathf.Clamp01((0.45f - c) / 1.45f);
+            // Ankle pitch follows the stance/swing cycle: flat through mid-stance, heel up at toe-off,
+            // toes up into heel-strike. Walking backward plays it in reverse (toe lands, heel leaves last).
+            float cycle = StanceCycle(legPhase);
+            if (stride < 0f) cycle = Mathf.Repeat(StanceDuty - cycle, 1f);
+            float strikeWindow = (cycle < 0.5f)
+                ? 1f - Smooth01(cycle / 0.08f)
+                : Smooth01((cycle - 0.82f) / 0.18f);
+            float pushWindow = Smooth01((cycle - 0.50f) / 0.12f) * (1f - Smooth01((cycle - 0.62f) / 0.16f));
+            // Tiny steps get little pitch, so changing direction does not flip the ankle.
+            float pitchScale = Mathf.Clamp01(Mathf.Abs(stride) / (0.25f * NaturalFullStrideLength)) * inten;
             float heelStrikeDeg = stylizedWalk ? -18f : -11f;
             float toeOffDeg = stylizedWalk ? 26f : 15f;
-            float anklePitch = (heelStrikeDeg * strikeWindow + toeOffDeg * pushWindow) * inten;
+            float anklePitch = (heelStrikeDeg * strikeWindow + toeOffDeg * pushWindow) * pitchScale;
 
             footRot = rootYaw * Quaternion.Euler(anklePitch, 0f, 0f) * neutralFootRot;
         }
@@ -190,7 +193,7 @@ namespace MotionMath
         /// </summary>
         public static void EvaluateFootCurve(float legPhase, float strideLength, out float zOffset, out float liftNorm)
         {
-            float cycle = Mathf.Repeat(legPhase / (Mathf.PI * 2f) - 0.5f * (1f - StanceDuty), 1f);
+            float cycle = StanceCycle(legPhase);
             float half = 0.5f * StanceDuty * strideLength;
 
             if (cycle < StanceDuty)
@@ -209,6 +212,20 @@ namespace MotionMath
 
             float bump = 4f * t * (1f - t);
             liftNorm = bump * bump;
+        }
+
+        /// <summary>
+        /// Position in one foot's cycle: 0 = heel-strike, StanceDuty = toe-off, 1 = next heel-strike.
+        /// </summary>
+        public static float StanceCycle(float legPhase)
+        {
+            return Mathf.Repeat(legPhase / (Mathf.PI * 2f) - 0.5f * (1f - StanceDuty), 1f);
+        }
+
+        private static float Smooth01(float t)
+        {
+            t = Mathf.Clamp01(t);
+            return t * t * (3f - 2f * t);
         }
 
         /// <summary>

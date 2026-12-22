@@ -4,7 +4,7 @@ namespace MotionMath
 {
     /// <summary>
     /// Zero-GC 3-height obstacle probing, context steering, braking ramp, and wall-exit / tangent-escape.
-    /// Uses preallocated RaycastHit[32] buffer and ~18.2 Hz scan throttling for 90 Hz VR budgets.
+    /// Uses preallocated RaycastHit[128] buffer and ~18.2 Hz scan throttling for 90 Hz VR budgets.
     /// Unity 2018.1 / C# 4.0 compatible.
     /// </summary>
     public class ObstacleSteer
@@ -24,12 +24,20 @@ namespace MotionMath
         private const float WallFollowDist = 0.30f;   // inward motion fades to zero at this distance
         private const float WallFollowBlend = 0.40f;
         private const float SameSideBonus = 0.15f;    // stops left/right flip-flopping
+        private const float SideMemorySeconds = 0.40f; // keep the chosen side this long after the way clears
+        private const int MaxConfirmedSlots = 3;
         private const float SteerSmoothing = 0.35f;     // share of the new direction taken per scan
         private static readonly float[] SlotAngles = new float[] { 25f, 50f, 75f, 105f };
 
-        private readonly RaycastHit[] _hitBuf = new RaycastHit[32];
+        private readonly RaycastHit[] _hitBuf = new RaycastHit[128];
 
+        // Layers treated as obstacles. Excluding character layers saves time and buffer space.
+        public int ObstacleLayers = ~0;
+
+        private readonly float[] _slotClear = new float[8];
         private float _nextScanTime;
+        private float _keepSideUntil;
+        private int _hitHeight; // probe height index of the nearest hit
         private bool _cachedBlocked;
         private float _cachedBrakeScale = 1f;
         private bool _cachedHasSteer;
@@ -46,6 +54,7 @@ namespace MotionMath
             _cachedSteerDir = Vector3.forward;
             _cachedDist = -1f;
             _lastSide = 0;
+            _keepSideUntil = 0f;
         }
 
         /// <summary>
@@ -95,6 +104,7 @@ namespace MotionMath
             _cachedSteerDir = flatDesired;
             _cachedDist = -1f;
 
+            Vector3 wallNormal = Vector3.zero;
             Vector3 obsPoint;
             Vector3 obsNormal;
             float obsDist;
@@ -105,6 +115,7 @@ namespace MotionMath
                 Vector3 flatNorm = ComputeHorizontalOutwardNormal(rootPos, obsNormal, obsDist, obsCol);
                 bool hasFlatNorm = (flatNorm.sqrMagnitude > 0.0001f);
                 if (hasFlatNorm) flatNorm.Normalize();
+                wallNormal = flatNorm;
 
                 float intoDot = hasFlatNorm ? Vector3.Dot(flatDesired, flatNorm) : -1f;
 
@@ -126,6 +137,8 @@ namespace MotionMath
                 {
                     // Heading into the obstacle: try +tangent, -tangent, then outward normal if clipped close.
                     bool escaped = false;
+                    bool boxedIn = false;
+                    int obstacleHeight = _hitHeight;
                     if (enableAvoidance && hasFlatNorm && obsDist < ClosePeelThreshold)
                     {
                         Vector3 escapeDir;
@@ -135,14 +148,18 @@ namespace MotionMath
                             _cachedHasSteer = true;
                             escaped = true;
                         }
+                        else
+                        {
+                            boxedIn = true; // every way out is blocked: skip the wider search
+                        }
                     }
 
                     // Not touching yet: arc around the obstacle before braking to a stop.
-                    if (!escaped && enableAvoidance)
+                    if (!escaped && !boxedIn && enableAvoidance)
                     {
                         Vector3 steerDir;
                         float steerClear;
-                        if (TryContextSteer(rootPos, floorY, flatDesired, flatNorm, hasFlatNorm, obsDist,
+                        if (TryContextSteer(rootPos, floorY, flatDesired, flatNorm, hasFlatNorm, obsDist, obstacleHeight,
                             selfRoot, ignoreRoot, out steerDir, out steerClear))
                         {
                             _cachedSteerDir = steerDir;
@@ -172,15 +189,28 @@ namespace MotionMath
                     }
                 }
             }
-            else
+            else if (nowTime > _keepSideUntil)
             {
                 _lastSide = 0;
             }
 
-            if (_cachedHasSteer && hadSteer)
+            if (_cachedHasSteer)
             {
-                Vector3 mixed = Vector3.Lerp(previousSteer, _cachedSteerDir, SteerSmoothing);
-                if (mixed.sqrMagnitude > 0.01f) _cachedSteerDir = mixed.normalized;
+                _keepSideUntil = nowTime + SideMemorySeconds;
+                if (hadSteer)
+                {
+                    Vector3 mixed = Vector3.Lerp(previousSteer, _cachedSteerDir, SteerSmoothing);
+                    if (mixed.sqrMagnitude > 0.01f)
+                    {
+                        mixed.Normalize();
+                        // Never let smoothing between left and right point into the wall.
+                        float into = Vector3.Dot(mixed, wallNormal);
+                        if (into >= WallExitDotThreshold || into >= Vector3.Dot(_cachedSteerDir, wallNormal))
+                        {
+                            _cachedSteerDir = mixed;
+                        }
+                    }
+                }
             }
 
             outDir = _cachedHasSteer ? _cachedSteerDir : flatDesired;
@@ -215,46 +245,66 @@ namespace MotionMath
             dir.Normalize();
 
             bool found = false;
-
             for (int hIdx = 0; hIdx < 3; hIdx++)
             {
-                Vector3 origin = new Vector3(rootPos.x, floorY + ProbeHeights[hIdx], rootPos.z);
-                int hitCount = Physics.SphereCastNonAlloc(
-                    origin, ProbeRadii[hIdx], dir, _hitBuf, maxRange, ~0, QueryTriggerInteraction.Ignore);
-
-                for (int i = 0; i < hitCount; i++)
+                if (ProbeHeight(hIdx, rootPos, floorY, dir, maxRange, selfRoot, ignoreRoot,
+                    ref hitPoint, ref hitNormal, ref hitDist, ref bestCol))
                 {
-                    RaycastHit h = _hitBuf[i];
-                    Collider col = h.collider;
-                    if (col == null || !col.enabled || col.isTrigger) continue;
-                    if (h.normal.y > 0.65f && h.point.y < floorY + 0.15f) continue; // reject floor plane
-                    if (IsChildOf(col.transform, selfRoot) || IsChildOf(col.transform, ignoreRoot)) continue;
-
-                    if (h.distance <= 0.001f)
-                    {
-                        // Already overlapping: Unity reports distance 0 with no usable point or normal.
-                        // Count it only when moving further in, so the character can always back out.
-                        Vector3 outward;
-                        if (!IsMovingIntoOverlap(origin, dir, ProbeRadii[hIdx], col, out outward)) continue;
-                        found = true;
-                        hitDist = 0f;
-                        hitPoint = origin;
-                        hitNormal = outward;
-                        bestCol = col;
-                        continue;
-                    }
-
-                    if (h.distance < hitDist)
-                    {
-                        found = true;
-                        hitDist = h.distance;
-                        hitPoint = h.point;
-                        hitNormal = h.normal;
-                        bestCol = col;
-                    }
+                    found = true;
+                    _hitHeight = hIdx;
                 }
             }
+            return found;
+        }
 
+        /// <summary>
+        /// One sphere cast. Updates the outputs and returns true only if it finds a hit nearer than hitDist.
+        /// </summary>
+        private bool ProbeHeight(
+            int hIdx,
+            Vector3 rootPos,
+            float floorY,
+            Vector3 dir,
+            float maxRange,
+            Transform selfRoot,
+            Transform ignoreRoot,
+            ref Vector3 hitPoint,
+            ref Vector3 hitNormal,
+            ref float hitDist,
+            ref Collider bestCol)
+        {
+            bool found = false;
+            Vector3 origin = new Vector3(rootPos.x, floorY + ProbeHeights[hIdx], rootPos.z);
+            int hitCount = Physics.SphereCastNonAlloc(
+                origin, ProbeRadii[hIdx], dir, _hitBuf, maxRange, ObstacleLayers, QueryTriggerInteraction.Ignore);
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit h = _hitBuf[i];
+                if (h.distance >= hitDist) continue;
+                Collider col = h.collider;
+                if (col == null || !col.enabled || col.isTrigger) continue;
+                if (h.normal.y > 0.65f && h.point.y < floorY + 0.15f) continue; // reject floor plane
+                if (IsChildOf(col.transform, selfRoot) || IsChildOf(col.transform, ignoreRoot)) continue;
+
+                Vector3 normal = h.normal;
+                Vector3 point = h.point;
+                float dist = h.distance;
+                if (dist <= 0.001f)
+                {
+                    // Already overlapping: Unity reports distance 0 with no usable point or normal.
+                    // Count it only when moving further in, so the character can always back out.
+                    if (!IsMovingIntoOverlap(origin, dir, ProbeRadii[hIdx], col, out normal)) continue;
+                    point = origin;
+                    dist = 0f;
+                }
+
+                found = true;
+                hitDist = dist;
+                hitPoint = point;
+                hitNormal = normal;
+                bestCol = col;
+            }
             return found;
         }
 
@@ -315,10 +365,16 @@ namespace MotionMath
             }
             else
             {
-                // Non-convex mesh or terrain: look for a surface directly ahead.
-                RaycastHit ahead;
-                if (!col.Raycast(new Ray(origin, dir), out ahead, radius * 2f)) return false;
-                outward = new Vector3(ahead.normal.x, 0f, ahead.normal.z);
+                // Non-convex mesh or terrain: look for a surface ahead, through the centre and near the
+                // sphere's sides, top and bottom so offset edges and corners are not missed.
+                // (collider.bounds cannot be used here: a room mesh contains the character.)
+                Vector3 right = new Vector3(dir.z, 0f, -dir.x);
+                float off = radius * 0.7f;
+                return RayMovesInto(col, origin, dir, radius, ref outward)
+                    || RayMovesInto(col, origin + right * off, dir, radius, ref outward)
+                    || RayMovesInto(col, origin - right * off, dir, radius, ref outward)
+                    || RayMovesInto(col, origin - Vector3.up * off, dir, radius, ref outward)
+                    || RayMovesInto(col, origin + Vector3.up * off, dir, radius, ref outward);
             }
 
             if (outward.sqrMagnitude < 1e-6f)
@@ -330,10 +386,21 @@ namespace MotionMath
             return Vector3.Dot(dir, outward) < WallExitDotThreshold;
         }
 
+        private static bool RayMovesInto(Collider col, Vector3 from, Vector3 dir, float radius, ref Vector3 outward)
+        {
+            RaycastHit ahead;
+            if (!col.Raycast(new Ray(from, dir), out ahead, radius * 2f)) return false;
+            Vector3 flat = new Vector3(ahead.normal.x, 0f, ahead.normal.z);
+            outward = (flat.sqrMagnitude > 1e-6f) ? flat.normalized : -dir;
+            return Vector3.Dot(dir, outward) < WallExitDotThreshold;
+        }
+
         /// <summary>
         /// Scores the desired heading and 8 headings around it by closeness to the goal times free
         /// distance, then bends the winner parallel to the wall as it gets near.
-        /// Adds 24 sphere casts per scan (36 worst case in total), only while something is ahead.
+        /// Each heading is first checked only at the height where the obstacle was hit (a hip-only check
+        /// would miss low tables). The best ones are then confirmed at the other two heights.
+        /// Adds 10 to 14 sphere casts per scan, only while something is ahead.
         /// </summary>
         private bool TryContextSteer(
             Vector3 rootPos,
@@ -342,6 +409,7 @@ namespace MotionMath
             Vector3 flatNorm,
             bool hasFlatNorm,
             float obsDist,
+            int obstacleHeight,
             Transform selfRoot,
             Transform ignoreRoot,
             out Vector3 steerDir,
@@ -349,49 +417,73 @@ namespace MotionMath
         {
             steerDir = desiredDir;
             steerClear = obsDist;
-            float bestScore = (obsDist > MinSlotClearance) ? SlotScore(1f, obsDist) : 0f;
-            int bestSide = 0;
+            float straightScore = (obsDist > MinSlotClearance) ? SlotScore(1f, obsDist) : 0f;
 
-            for (int i = 0; i < SlotAngles.Length; i++)
+            for (int i = 0; i < 8; i++)
             {
-                float rad = SlotAngles[i] * Mathf.Deg2Rad;
-                float cos = Mathf.Cos(rad);
-                float sin = Mathf.Sin(rad);
-                for (int side = -1; side <= 1; side += 2)
-                {
-                    float ss = sin * side;
-                    Vector3 dir = new Vector3(
-                        desiredDir.x * cos + desiredDir.z * ss, 0f, desiredDir.z * cos - desiredDir.x * ss);
-                    float clear = ProbeClearance(rootPos, floorY, dir, selfRoot, ignoreRoot);
-                    if (clear <= MinSlotClearance) continue;
+                _slotClear[i] = ProbeClearance(obstacleHeight, ProbeRange, rootPos, floorY,
+                    SlotDir(desiredDir, i), selfRoot, ignoreRoot);
+            }
 
-                    float score = SlotScore(cos, clear);
-                    if (side == _lastSide) score += SameSideBonus;
+            for (int attempt = 0; attempt < MaxConfirmedSlots; attempt++)
+            {
+                int best = -1;
+                float bestScore = straightScore;
+                for (int i = 0; i < 8; i++)
+                {
+                    if (_slotClear[i] <= MinSlotClearance) continue;
+                    float score = SlotScore(Mathf.Cos(SlotAngles[i / 2] * Mathf.Deg2Rad), _slotClear[i]);
+                    if (SlotSide(i) == _lastSide) score += SameSideBonus;
                     if (score > bestScore)
                     {
                         bestScore = score;
-                        bestSide = side;
-                        steerDir = dir;
-                        steerClear = clear;
+                        best = i;
                     }
                 }
-            }
+                if (best < 0) return straightScore > 0f;
 
-            if (bestScore <= 0f) return false;
-            if (bestSide == 0) return true;
-            _lastSide = bestSide;
-
-            if (hasFlatNorm)
-            {
-                float inward = Vector3.Dot(steerDir, flatNorm);
-                if (inward < 0f)
+                Vector3 dir = SlotDir(desiredDir, best);
+                float clear = _slotClear[best];
+                for (int h = 0; h < 3; h++)
                 {
-                    float keep = Mathf.Clamp01((obsDist - WallFollowDist) / WallFollowBlend);
-                    Vector3 bent = steerDir - flatNorm * (inward * (1f - keep));
-                    if (bent.sqrMagnitude > 0.0001f) steerDir = bent.normalized;
+                    if (h != obstacleHeight) clear = ProbeClearance(h, clear, rootPos, floorY, dir, selfRoot, ignoreRoot);
                 }
+                if (clear <= MinSlotClearance)
+                {
+                    _slotClear[best] = 0f; // blocked at another height: try the next best
+                    continue;
+                }
+
+                steerDir = dir;
+                steerClear = clear;
+                _lastSide = SlotSide(best);
+                if (hasFlatNorm)
+                {
+                    float inward = Vector3.Dot(steerDir, flatNorm);
+                    if (inward < 0f)
+                    {
+                        float keep = Mathf.Clamp01((obsDist - WallFollowDist) / WallFollowBlend);
+                        Vector3 bent = steerDir - flatNorm * (inward * (1f - keep));
+                        if (bent.sqrMagnitude > 0.0001f) steerDir = bent.normalized;
+                    }
+                }
+                return true;
             }
-            return true;
+            return straightScore > 0f;
+        }
+
+        // Slots alternate left, right, outward from the goal direction.
+        private static int SlotSide(int slot)
+        {
+            return (slot % 2 == 0) ? -1 : 1;
+        }
+
+        private static Vector3 SlotDir(Vector3 desiredDir, int slot)
+        {
+            float rad = SlotAngles[slot / 2] * Mathf.Deg2Rad;
+            float cos = Mathf.Cos(rad);
+            float sin = Mathf.Sin(rad) * SlotSide(slot);
+            return new Vector3(desiredDir.x * cos + desiredDir.z * sin, 0f, desiredDir.z * cos - desiredDir.x * sin);
         }
 
         private static float SlotScore(float cosToGoal, float clear)
@@ -400,14 +492,15 @@ namespace MotionMath
             return (0.5f + 0.5f * cosToGoal) * free;
         }
 
-        private float ProbeClearance(Vector3 rootPos, float floorY, Vector3 dir, Transform selfRoot, Transform ignoreRoot)
+        private float ProbeClearance(
+            int hIdx, float range, Vector3 rootPos, float floorY, Vector3 dir, Transform selfRoot, Transform ignoreRoot)
         {
-            Vector3 p;
-            Vector3 n;
-            float d;
-            Collider c;
-            return ProbeForward3Height(rootPos, floorY, dir, ProbeRange, selfRoot, ignoreRoot, out p, out n, out d, out c)
-                ? d : ProbeRange;
+            Vector3 p = Vector3.zero;
+            Vector3 n = Vector3.zero;
+            float d = float.MaxValue;
+            Collider c = null;
+            return ProbeHeight(hIdx, rootPos, floorY, dir, range, selfRoot, ignoreRoot, ref p, ref n, ref d, ref c)
+                ? d : range;
         }
 
         private bool TryCloseWallEscape(

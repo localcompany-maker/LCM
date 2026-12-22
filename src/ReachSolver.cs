@@ -34,6 +34,12 @@ namespace MotionMath
         private float _forearmLength = 0.25f;
         private float _torsoLength = 0.54f;
 
+        // Posture-independent proportions, refreshed only while the torso is upright.
+        private int _currentPosture = -1; // -1 = not told, inferred from hip height
+        private float _heightPerLegLength = 1.878f;
+        private float _pelvisToAbdomen2 = 0.21f;
+        private float _pelvisToNeck = 0.54f;
+
         public float PelvisY { get { return _pelvisY; } }
         public float Abdomen2Y { get { return _abdomen2Y; } }
         public float ChestY { get { return _chestY; } }
@@ -42,6 +48,7 @@ namespace MotionMath
         /// <summary>
         /// Updates live skeleton landmarks from current rig bone positions.
         /// Call when rig proportions change or at posture transition boundaries.
+        /// Prefer the overload that takes the current posture; this one infers standing from hip height.
         /// </summary>
         public void UpdateSkeletonMetrics(
             float floorY,
@@ -55,6 +62,27 @@ namespace MotionMath
             float upperArmLength,
             float forearmLength)
         {
+            UpdateSkeletonMetrics(floorY, pelvisPos, abdomen2Pos, chestPos, neckPos, headPos,
+                thighLength, shinLength, upperArmLength, forearmLength, -1);
+        }
+
+        /// <summary>
+        /// Same, with the posture the character is in now (PostureStanding, PostureSeated, ...).
+        /// </summary>
+        public void UpdateSkeletonMetrics(
+            float floorY,
+            Vector3 pelvisPos,
+            Vector3 abdomen2Pos,
+            Vector3 chestPos,
+            Vector3 neckPos,
+            Vector3 headPos,
+            float thighLength,
+            float shinLength,
+            float upperArmLength,
+            float forearmLength,
+            int currentPosture)
+        {
+            _currentPosture = currentPosture;
             _floorY = floorY;
             _pelvisY = pelvisPos.y;
             _abdomen2Y = abdomen2Pos.y;
@@ -66,7 +94,24 @@ namespace MotionMath
             _shinLength = Mathf.Max(0.20f, shinLength);
             _upperArmLength = Mathf.Max(0.15f, upperArmLength);
             _forearmLength = Mathf.Max(0.15f, forearmLength);
-            _torsoLength = Mathf.Max(0.25f, _neckY - _pelvisY);
+
+            bool standing = IsStanding();
+            if (standing)
+            {
+                _heightPerLegLength = (_headY - _floorY) / (_thighLength + _shinLength);
+            }
+            if (standing || currentPosture == PostureSeated)
+            {
+                _pelvisToAbdomen2 = _abdomen2Y - _pelvisY;
+                _pelvisToNeck = _neckY - _pelvisY;
+            }
+            _torsoLength = Mathf.Max(0.25f, _pelvisToNeck);
+        }
+
+        private bool IsStanding()
+        {
+            if (_currentPosture >= 0) return _currentPosture == PostureStanding;
+            return _pelvisY - _floorY > 0.85f * (_thighLength + _shinLength);
         }
 
         /// <summary>
@@ -149,7 +194,9 @@ namespace MotionMath
             {
                 float along = Vector3.Dot(toTarget, flatFwd);
                 float disc = along * along - (dist * dist - goal * goal);
-                recommendedHipSlide = flatFwd * (along - Mathf.Sqrt(Mathf.Max(0f, disc)));
+                float root = Mathf.Sqrt(Mathf.Max(0f, disc));
+                // Of the two solutions, take the shorter slide (matters when the target is behind the hip).
+                recommendedHipSlide = flatFwd * ((along >= 0f) ? along - root : along + root);
             }
 
             if (dist > maxReach || dist < deepReach)
@@ -217,8 +264,8 @@ namespace MotionMath
         }
 
         /// <summary>
-        /// Foot height band the character has once seated. If the hips are already lowered this is the
-        /// live band used by EvaluateFootTargetViability. If standing, it is shifted down to chair height.
+        /// Foot height band the character has once seated. When seated this is the live band used by
+        /// EvaluateFootTargetViability. Otherwise it is estimated for a normal chair from the upright torso.
         /// </summary>
         public void EstimateSeatedFootBand(out float minY, out float maxY)
         {
@@ -226,12 +273,12 @@ namespace MotionMath
             float maxReach;
             ComputeComfortableFootEnvelope(out minReach, out maxReach, out minY, out maxY);
 
-            float hipHeight = _pelvisY - _floorY;
-            if (hipHeight > 0.85f * (_thighLength + _shinLength))
+            bool useLive = (_currentPosture >= 0) ? (_currentPosture == PostureSeated) : !IsStanding();
+            if (!useLive)
             {
-                float drop = hipHeight - _shinLength * 1.2f;
-                minY -= drop;
-                maxY -= drop;
+                float seatedPelvisY = _floorY + _shinLength * 1.2f;
+                minY = seatedPelvisY + _pelvisToAbdomen2;
+                maxY = seatedPelvisY + Mathf.Max(_pelvisToNeck, _pelvisToAbdomen2 + 0.05f);
             }
         }
 
@@ -242,7 +289,7 @@ namespace MotionMath
         public int SelectViablePosture(float targetWorldY, bool useFeet)
         {
             float relY = targetWorldY - _floorY;
-            float standingHeight = Mathf.Max(1.20f, _headY - _floorY);
+            float standingHeight = Mathf.Max(1.20f, _heightPerLegLength * (_thighLength + _shinLength));
             float normY = relY / standingHeight;
 
             if (useFeet)

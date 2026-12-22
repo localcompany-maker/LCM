@@ -1,14 +1,13 @@
 # LCM handoff: AI-controlled character in Unity
 
 **Goal:** a local LLM (Ollama) controls a character in Unity.
-**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They pass 22 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
+**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 33 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
 
 **Do this first**
 
 1. Make the controller changes in section 2.
 2. Run the Unity tests in section 3.
-3. Answer questions 1–5 in section 5.
-4. Merge if the tests look good, then build the first milestone in section 6.
+3. Merge if the tests look good, then build the first milestone in section 6.
 
 ## 1. What changed
 
@@ -28,9 +27,12 @@ Also added: a test runner in `tests~/`, and README updates.
 ## 2. What to change in your controller
 
 - **Call `AdvancePhase` once per frame with the real forward speed.** Use a negative value for backward. Stride length now comes from this, not from `intensity`.
-- **Pass `maxSpeedOverride = 0` for walking limbs,** unless you want slower feet. A low value now makes feet lag.
-- **Multiply walking speed by `outBrakeScale`,** and turn toward `outDir` at a limited rate. The tests used 240°/s.
+- **Pass `maxSpeedOverride = 0` for walking limbs,** unless you want slower feet. A low value now makes feet lag. Your current `3.2` is only just enough at 0.85 m/s, and too low above that.
+- **Multiply walking speed by `outBrakeScale`,** and turn toward `outDir` at a limited rate. The tests use your 210°/s.
 - **Update footstep sounds or events.** Left heel-strike is now at phase `0.4 PI` (was `0.5 PI`) and left toe-off at `1.6 PI`. The right foot is `PI` later.
+- **Tell `ReachSolver` the current posture.** Use the new `UpdateSkeletonMetrics` overload with `currentPosture` as the last argument. Without it, posture is guessed from hip height, which fails on tall stools.
+- **Set `ObstacleLayers`** to skip character layers if you can. It saves physics time.
+- **Keep your 0.3 s speed ramp.** Stride now follows speed exactly, so an instant speed change makes the feet jump.
 - **Treat `recommendedHipSlide` as a suggestion.** It can be non-zero even when the foot target is viable.
 - **Check seated actions.** `SelectViablePosture` now picks seated for foot targets at about 0.69–1.02 m with the default skeleton while standing (was about 0.54–1.31 m).
 
@@ -39,7 +41,9 @@ Also added: a test runner in `tests~/`, and README updates.
 | Test | Good result |
 |---|---|
 | Walk straight at 0.5 and 1.2 m/s | Planted feet don't move |
-| Start and stop suddenly | Feet don't snap |
+| Start and stop with the 0.3 s ramp | Feet don't snap; slight slide is expected |
+| Walk backward | Toe lands first, heel leaves last |
+| Stand beside a detailed mesh corner | Doesn't walk into it |
 | Table in the way | Walks around it without touching |
 | Wall end in the way | Follows the wall, then continues to the goal |
 | Doorway about 1.2 m wide | Walks straight through |
@@ -68,38 +72,49 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 - Feet still slide when turning on the spot.
 - Dead ends stop the character. Local steering can't solve them.
 - It can weave between two close pieces of furniture.
-- Near obstacles it uses about 240–480 physics casts per second, up from about 54.
+- Near obstacles it uses about 130–200 physics casts per second (17 at most in one scan), up from about 54. The first version of this branch used 240–480, and up to 36 in one scan.
+- Feet can slide at up to about 0.3 m/s for a moment while starting to walk.
 - Above about 1.45 m/s, the foot speed limit makes swinging feet lag.
-- Walking backward uses the forward heel-to-toe motion, so it may look wrong.
 - `SmoothStepRotation` and `EvaluatePivotYaw` were not changed or tested.
 - The tests use box obstacles only, not real Unity physics.
 
-## 5. Information needed
+## 5. Your setup and the review
 
-**Most important**
+**Setup, from your answers in issue #1**
 
-1. **Where does this run?** Your own Unity project or an existing app? Does it block network or file access for scripts?
-2. **Which Ollama model and GPU?** Does the same GPU render VR?
-3. **How do scripts reach Ollama?** Direct HTTP, a helper program, or not yet?
-4. **Which actions come first?** Pick up to five.
-5. **What does the controller script look like?** Share or describe the code that calls these modules.
+- Unity 2018.1.9f2, inside an existing VR app that loads plugin scripts at runtime
+- VR on an RTX 4090 PC; Ollama on a second computer, usually with a 7B–14B model
+- A local HTTP helper already connects Ollama to the plugin
+- First actions: `walk_to`, `stop`, `turn_to`, `look_at`, `sit` / `stand_up`, `reach_for`
+- New commands interrupt; `stop` skips the LLM; one character first; no NavMesh
+- You own the plugin, the Ollama bridge and VR testing. Work on the four math modules and tests is shared.
 
-**AI behavior**
+**Review findings**
 
-6. What triggers a decision: speech, text, scene events or a timer?
-7. What should the AI know about the scene?
-8. Is there a list of named objects?
-9. How long may a reaction take?
-10. Does a new command interrupt, queue or get ignored?
-11. One character or several?
+| Finding | Result |
+|---|---|
+| Too many physics casts | Fixed, with a change: headings are screened at the height where the obstacle was hit, not at the hip. A hip-only check misses low tables |
+| No wide search after a failed close escape | Fixed |
+| Mesh corners missed when overlapping | Fixed with 5 rays. The `bounds` fallback was not used, because a room mesh contains the character and would always block |
+| Smoothing could steer into the wall | Fixed |
+| Side forgotten too quickly | Added 0.4 s of memory. It made no difference in the test scenes, so it was not the cause of the weaving |
+| Late turn-in at 0.55 m | Not changed. Measured turn-in starts at 1.11 m |
+| Hit buffer too small | Fixed: 128 entries, plus `ObstacleLayers` |
+| Ankle timing | Fixed, and reversed for walking backward |
+| Foot slide while starting | Reduced from 0.47 to 0.31 m/s with your 0.3 s ramp |
+| Negative `dt` | Fixed |
+| Hip slide for targets behind | Fixed: -0.21 m instead of -1.79 m |
+| Posture choice changed while seated | Fixed: uses leg length and saved upright proportions |
+| Tall stools | Fixed when you pass the current posture |
+| Speed limit jump at the end of takeover | Fixed |
 
-**Scene and ownership**
+**About the weaving:** between two close pieces of furniture, the first one hides the better side. The character starts right, then corrects left once it can see the gap. Only looking further ahead (waypoints or path planning) will solve this.
 
-12. Is a NavMesh available?
-13. Are obstacles box colliders or detailed meshes?
-14. Who builds which part?
+**Still needed from you**
 
-**If you don't have an answer yet, start with:** direct HTTP, the three actions below, new commands interrupt old ones, one character, and decisions only on events.
+1. Results of the Unity tests in section 3, ideally with a short video.
+2. Frame time near obstacles, before and after.
+3. Whether 5.5 m/s causes overshoot on the physics joints.
 
 ## 6. Suggestions for the AI part
 
@@ -115,14 +130,14 @@ Example reply from the model:
 { "action": "walk_to", "target": "chair_1" }
 ```
 
-- **Start with `walk_to`, `look_at` and `stop`.** Trigger them from buttons before connecting Ollama.
+- **Start with `walk_to`, `look_at` and `stop`.** Trigger them through your text-command bridge before letting Ollama send them.
 - **Use named targets only.** The LLM never gives coordinates or joint angles.
 - **Fix the reply format** with a JSON schema in Ollama's `format` field, and use a low temperature.
 - **Check every reply in Unity.** Reject unknown actions and targets.
 - **Use a coroutine with a timeout.** Never wait in the frame loop, and drop replies that are older than the latest command.
 - **Keep the prompt short:** posture, current action, last result, and the 5–10 nearest objects with distances.
 - **Keep `stop` outside the LLM** so it always works at once.
-- **Measure frame time while the model is answering.** If it drops, use a smaller model or a second PC.
+- **Measure frame time while the model is answering.** Ollama runs on a second computer, so this should mostly be network and parsing cost.
 
 **First milestone:** the user says "go to the chair". The character walks there around a table, looks at the user and reports `done`.
 
@@ -131,11 +146,11 @@ Example reply from the model:
 1. **Foot locking for turns.** Store the foot's world position at landing, hold it through stance, and blend out at the start of the swing. Force a step if the leg stretches or twists too far.
 2. **Smoother starts and stops.** Finish the current step before standing still.
 3. **Command layer.** One class that takes an action and target, runs it, and reports the result.
-4. **Ollama connection.** Kept separate from the command layer, so the model can be swapped.
-5. **Path planning.** NavMesh or hand-placed waypoints, with `ObstacleSteer` for local avoidance.
+4. **Connect it to your existing Ollama bridge.** Keep the two separate, so the model can be swapped.
+5. **Path planning.** Waypoints or a small runtime grid, since there is no NavMesh, with `ObstacleSteer` for local avoidance.
 6. **Posture scoring.** Combine spine, knee and hip-slide cost, and switch only when the new posture is clearly better.
 7. **Sit, reach and gestures,** once the first milestone works.
-8. **Better foot contact.** Roll from heel to toe, and mirror it for walking backward.
+8. **Better foot contact.** Roll from heel to toe, with the ankle rising as the heel lifts.
 
 Keep the README's limits throughout: Unity 2018.1, C# 4.0, one class per file, and no per-frame memory allocation.
 

@@ -29,7 +29,7 @@ Any suggested improvements must respect the following target runtime constraints
   - How should velocity caps interact with spring state so clamping doesn't inject energy or lag during sudden target switches?
 
 ### 3. `src/ObstacleSteer.cs` — Zero-GC Obstacle Probing, Braking & Steering
-- **Current approach:** 3-height `Physics.SphereCastNonAlloc` probes (shin `0.45 m`, hip `0.95 m`, chest `1.35 m`) into a shared `RaycastHit[32]` buffer throttled to ~18.2 Hz (`0.055 s`), 8-slot context steering around obstacles, linear braking ramp (`0.90 m` to `0.45 m`), close-contact (`<= 0.10 m`) outward-normal recovery via `ClosestPoint`, wall-exit dot-product check (`>= -0.15`), and `±tangent` escape fallback.
+- **Current approach:** 3-height `Physics.SphereCastNonAlloc` probes (shin `0.45 m`, hip `0.95 m`, chest `1.35 m`) into a shared `RaycastHit[128]` buffer throttled to ~18.2 Hz (`0.055 s`), 8-slot context steering around obstacles, linear braking ramp (`0.90 m` to `0.45 m`), close-contact (`<= 0.10 m`) outward-normal recovery via `ClosestPoint`, wall-exit dot-product check (`>= -0.15`), and `±tangent` escape fallback.
 - **Review questions:**
   - How can we escape concave dead ends, which local steering cannot solve, without a full NavMesh?
 
