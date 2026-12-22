@@ -23,7 +23,7 @@ namespace MotionMath
         private const float MinSlotClearance = SafetyStopClearance + 0.10f;
         private const float WallFollowDist = 0.30f;   // inward motion fades to zero at this distance
         private const float WallFollowBlend = 0.40f;
-        private const float SameSideBonus = 0.15f;    // stops left/right flip-flopping
+        private const float SameSideBonus = 0.50f;    // commit to one side; tuned over random rooms
         private const float SideMemorySeconds = 0.40f; // keep the chosen side this long after the way clears
         private const int MaxConfirmedSlots = 3;
         private const float SteerSmoothing = 0.35f;     // share of the new direction taken per scan

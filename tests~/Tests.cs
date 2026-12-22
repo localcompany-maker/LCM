@@ -68,7 +68,7 @@ public static class Tests
     { c.min = new Vector3(x0, 0, z0); c.max = new Vector3(x1, h, z1); Physics.World.Add(c); }
 
     // Walk to a goal; the heading turns at 210 deg/s, movement follows the heading.
-    static void Walk(string name, Vector3 pos, Vector3 goal, bool expectArrive)
+    static void Walk(string name, Vector3 pos, Vector3 goal, bool expectArrive, int maxReversals = 4)
     {
         ObstacleSteer s = new ObstacleSteer(); float dt = 1f / 90, t = 0, min = 9, ang = (float)Math.Atan2(goal.x - pos.x, goal.z - pos.z), turn = 0; int flips = 0, lastSign = 0;
         Physics.Casts = 0; bool arrived = false; float speed = 1.2f;
@@ -83,7 +83,7 @@ public static class Tests
             foreach (Collider c in Physics.World) { Vector3 p = new Vector3(pos.x, .3f, pos.z); min = Mathf.Min(min, (p - c.Nearest(p)).magnitude); }
             arrived = to.magnitude < .3f;
         }
-        Check(name, arrived == expectArrive && min > .1f, (arrived ? "arrived" : "stopped") + " t=" + t.ToString("F1") + "s, closest " + min.ToString("F2") + " m, turned " + (turn * 57.3f).ToString("F0") + " deg, reversals " + flips + ", casts/s " + (Physics.Casts / t).ToString("F0"));
+        Check(name, arrived == expectArrive && min > .2f && flips <= maxReversals, (arrived ? "arrived" : "stopped") + " t=" + t.ToString("F1") + "s, closest " + min.ToString("F2") + " m, turned " + (turn * 57.3f).ToString("F0") + " deg, reversals " + flips + ", casts/s " + (Physics.Casts / t).ToString("F0"));
         Physics.World.Clear();
     }
 
@@ -94,8 +94,35 @@ public static class Tests
         Check(name, hit == expectHit && MeshCollider.BadCalls == 0, "hit " + hit + ", unsupported calls " + MeshCollider.BadCalls); Physics.World.Clear();
     }
 
+    // Random furniture layouts. Some rooms have no way through, so 100% is not expected.
+    static void Rooms(int seed)
+    {
+        System.Random r = new System.Random(seed); int n = 200, ok = 0, close = 0; float dt = 1f / 90;
+        for (int i = 0; i < n; i++)
+        {
+            Physics.World.Clear(); int k = 2 + r.Next(5);
+            for (int j = 0; j < k; j++)
+            {
+                float w = .3f + (float)r.NextDouble(), l = .3f + (float)r.NextDouble(), x = -1.8f + (float)r.NextDouble() * 3.6f, z = 1.3f + l / 2 + (float)r.NextDouble() * 3.5f;
+                Box(x - w / 2, x + w / 2, z - l / 2, z + l / 2, r.Next(3) == 0 ? .5f : 1.6f, new BoxCollider());
+            }
+            ObstacleSteer s = new ObstacleSteer(); Vector3 pos = Vector3.zero, goal = new Vector3(0, 0, 7.3f); float t = 0, ang = 0, speed = .85f, min = 9; bool there = false;
+            while (t < 40 && !there)
+            {
+                t += dt; Vector3 to = goal - pos, d; float b, hd; bool bl; s.EvaluateSteering(t, pos, 0, to, speed, true, null, null, out d, out b, out bl, out hd);
+                float da = (float)Math.Atan2(d.x, d.z) - ang; while (da > Mathf.PI) da -= 2 * Mathf.PI; while (da < -Mathf.PI) da += 2 * Mathf.PI;
+                ang += Mathf.Clamp(da, -3.67f * dt, 3.67f * dt); speed = .85f * b; pos = pos + new Vector3(Mathf.Sin(ang), 0, Mathf.Cos(ang)) * (speed * dt);
+                foreach (Collider c in Physics.World) { Vector3 p = new Vector3(pos.x, .3f, pos.z); min = Mathf.Min(min, (p - c.Nearest(p)).magnitude); }
+                there = to.magnitude < .3f;
+            }
+            if (there) ok++; if (min < .2f) close++;
+        }
+        Physics.World.Clear(); Check("random rooms, seed " + seed, ok >= 184 && close <= 6, "arrived " + ok + "/" + n + ", closer than 0.2 m in " + close);
+    }
+
     public static int Main()
     {
+        Rooms(11); Rooms(12); Rooms(13);
         Slide(.2f, false); Slide(.6f, false); Slide(1.2f, false); Slide(1.0f, true); Slide(-.6f, false);
         float zl = 0, ly = 0, jump = 0;
         for (int i = 0; i <= 5000; i++) { float a, b; GaitMath.EvaluateFootCurve(i * .0025f, .9f, out a, out b); if (i > 0) jump = Mathf.Max(jump, Mathf.Max(Mathf.Abs(a - zl), Mathf.Abs(b - ly))); zl = a; ly = b; }

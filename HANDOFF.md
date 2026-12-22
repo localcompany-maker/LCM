@@ -1,7 +1,7 @@
 # LCM handoff: AI-controlled character in Unity
 
 **Goal:** a local LLM (Ollama) controls a character in Unity.
-**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 33 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
+**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 36 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
 
 **Do this first**
 
@@ -57,6 +57,7 @@ If something looks wrong, try these values first:
 |---|---|---|
 | Too close to, or too far from, furniture | `ProbeRadii` | 0.24 / 0.27 / 0.27 m |
 | Weaves or turns too sharply | `SteerSmoothing` (lower is smoother) | 0.35 |
+| Takes long detours, or keeps changing side | `SameSideBonus` (higher commits more) | 0.50 |
 | Reacts too late or too early | `ProbeRange` | 1.15 m |
 | Physics cost too high | `ObstacleScanInterval` (higher is cheaper) | 0.055 s |
 | Feet lag behind | `DefaultWalkLimbSpeed` | 5.5 m/s |
@@ -71,7 +72,7 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 
 - Feet still slide when turning on the spot.
 - Dead ends stop the character. Local steering can't solve them.
-- It can weave between two close pieces of furniture.
+- It can take a longer way around, or get stuck, in cluttered rooms.
 - Near obstacles it uses about 130–200 physics casts per second (17 at most in one scan), up from about 54. The first version of this branch used 240–480, and up to 36 in one scan.
 - Feet can slide at up to about 0.3 m/s for a moment while starting to walk.
 - Above about 1.45 m/s, the foot speed limit makes swinging feet lag.
@@ -97,7 +98,8 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 | No wide search after a failed close escape | Fixed |
 | Mesh corners missed when overlapping | Fixed with 5 rays. The `bounds` fallback was not used, because a room mesh contains the character and would always block |
 | Smoothing could steer into the wall | Fixed |
-| Side forgotten too quickly | Added 0.4 s of memory. It made no difference in the test scenes, so it was not the cause of the weaving |
+| Side forgotten too quickly | Added 0.4 s of memory. It made no difference by itself; a stronger preference for the chosen side did (next row) |
+| Weaving between two close pieces | Improved: `SameSideBonus` raised from 0.15 to 0.50. Direction changes went from 8 to 3, and turning from 422° to 326° |
 | Late turn-in at 0.55 m | Not changed. Measured turn-in starts at 1.11 m |
 | Hit buffer too small | Fixed: 128 entries, plus `ObstacleLayers` |
 | Ankle timing | Fixed, and reversed for walking backward |
@@ -108,7 +110,7 @@ mcs -langversion:4 -warn:4 -out:tests.exe src/*.cs tests~/*.cs && mono tests.exe
 | Tall stools | Fixed when you pass the current posture |
 | Speed limit jump at the end of takeover | Fixed |
 
-**About the weaving:** between two close pieces of furniture, the first one hides the better side. The character starts right, then corrects left once it can see the gap. Only looking further ahead (waypoints or path planning) will solve this.
+**About the weaving:** between two close pieces of furniture, the first one hides the better side. The character starts right, then corrects left once it can see the gap. It now stays on its chosen side more, so it turns less but may take a longer way round (9.5 s instead of 7.3 s in the test). In 600 random rooms not used for tuning, it reached the goal in 570, up from 537, and passed closer than 0.2 m in 9, down from 22. Path planning is still needed for the rest.
 
 **Still needed from you**
 
