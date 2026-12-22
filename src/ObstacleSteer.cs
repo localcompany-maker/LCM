@@ -3,7 +3,7 @@ using UnityEngine;
 namespace MotionMath
 {
     /// <summary>
-    /// Zero-GC 3-height obstacle probing, braking ramp, and wall-exit / tangent-escape steering.
+    /// Zero-GC 3-height obstacle probing, context steering, braking ramp, and wall-exit / tangent-escape.
     /// Uses preallocated RaycastHit[32] buffer and ~18.2 Hz scan throttling for 90 Hz VR budgets.
     /// Unity 2018.1 / C# 4.0 compatible.
     /// </summary>
@@ -17,7 +17,15 @@ namespace MotionMath
         public const float WallExitDotThreshold = -0.15f;
 
         private static readonly float[] ProbeHeights = new float[] { 0.45f, 0.95f, 1.35f }; // shin, hip, chest
-        private static readonly float[] ProbeRadii = new float[] { 0.16f, 0.20f, 0.20f };
+        private static readonly float[] ProbeRadii = new float[] { 0.24f, 0.27f, 0.27f };
+
+        private const float ProbeRange = 1.15f;
+        private const float MinSlotClearance = SafetyStopClearance + 0.10f;
+        private const float WallFollowDist = 0.30f;   // inward motion fades to zero at this distance
+        private const float WallFollowBlend = 0.40f;
+        private const float SameSideBonus = 0.15f;    // stops left/right flip-flopping
+        private const float SteerSmoothing = 0.35f;     // share of the new direction taken per scan
+        private static readonly float[] SlotAngles = new float[] { 25f, 50f, 75f, 105f };
 
         private readonly RaycastHit[] _hitBuf = new RaycastHit[32];
 
@@ -27,6 +35,7 @@ namespace MotionMath
         private bool _cachedHasSteer;
         private Vector3 _cachedSteerDir = Vector3.forward;
         private float _cachedDist = -1f;
+        private int _lastSide; // -1 left, +1 right, 0 none
 
         public void ResetCache()
         {
@@ -36,6 +45,7 @@ namespace MotionMath
             _cachedHasSteer = false;
             _cachedSteerDir = Vector3.forward;
             _cachedDist = -1f;
+            _lastSide = 0;
         }
 
         /// <summary>
@@ -77,6 +87,8 @@ namespace MotionMath
             }
 
             _nextScanTime = nowTime + ObstacleScanInterval;
+            bool hadSteer = _cachedHasSteer;
+            Vector3 previousSteer = _cachedSteerDir;
             _cachedBlocked = false;
             _cachedBrakeScale = 1f;
             _cachedHasSteer = false;
@@ -88,7 +100,7 @@ namespace MotionMath
             float obsDist;
             Collider obsCol;
 
-            if (ProbeForward3Height(rootPos, floorY, flatDesired, 1.15f, selfRoot, ignoreRoot, out obsPoint, out obsNormal, out obsDist, out obsCol))
+            if (ProbeForward3Height(rootPos, floorY, flatDesired, ProbeRange, selfRoot, ignoreRoot, out obsPoint, out obsNormal, out obsDist, out obsCol))
             {
                 Vector3 flatNorm = ComputeHorizontalOutwardNormal(rootPos, obsNormal, obsDist, obsCol);
                 bool hasFlatNorm = (flatNorm.sqrMagnitude > 0.0001f);
@@ -125,6 +137,23 @@ namespace MotionMath
                         }
                     }
 
+                    // Not touching yet: arc around the obstacle before braking to a stop.
+                    if (!escaped && enableAvoidance)
+                    {
+                        Vector3 steerDir;
+                        float steerClear;
+                        if (TryContextSteer(rootPos, floorY, flatDesired, flatNorm, hasFlatNorm, obsDist,
+                            selfRoot, ignoreRoot, out steerDir, out steerClear))
+                        {
+                            _cachedSteerDir = steerDir;
+                            _cachedHasSteer = true;
+                            _cachedDist = obsDist;
+                            // Slow to half speed near the obstacle to leave room to turn.
+                            _cachedBrakeScale = BrakeRamp(steerClear) * Mathf.Lerp(0.5f, 1f, BrakeRamp(obsDist));
+                            escaped = true;
+                        }
+                    }
+
                     if (!escaped)
                     {
                         _cachedDist = obsDist;
@@ -138,11 +167,20 @@ namespace MotionMath
                         }
                         else if (obsDist < SafetyBrakeStartDist)
                         {
-                            _cachedBrakeScale = Mathf.Clamp01(
-                                (obsDist - SafetyStopClearance) / (SafetyBrakeStartDist - SafetyStopClearance));
+                            _cachedBrakeScale = BrakeRamp(obsDist);
                         }
                     }
                 }
+            }
+            else
+            {
+                _lastSide = 0;
+            }
+
+            if (_cachedHasSteer && hadSteer)
+            {
+                Vector3 mixed = Vector3.Lerp(previousSteer, _cachedSteerDir, SteerSmoothing);
+                if (mixed.sqrMagnitude > 0.01f) _cachedSteerDir = mixed.normalized;
             }
 
             outDir = _cachedHasSteer ? _cachedSteerDir : flatDesired;
@@ -190,8 +228,21 @@ namespace MotionMath
                     Collider col = h.collider;
                     if (col == null || !col.enabled || col.isTrigger) continue;
                     if (h.normal.y > 0.65f && h.point.y < floorY + 0.15f) continue; // reject floor plane
-                    if (h.distance <= 0.001f) continue;
                     if (IsChildOf(col.transform, selfRoot) || IsChildOf(col.transform, ignoreRoot)) continue;
+
+                    if (h.distance <= 0.001f)
+                    {
+                        // Already overlapping: Unity reports distance 0 with no usable point or normal.
+                        // Count it only when moving further in, so the character can always back out.
+                        Vector3 outward;
+                        if (!IsMovingIntoOverlap(origin, dir, ProbeRadii[hIdx], col, out outward)) continue;
+                        found = true;
+                        hitDist = 0f;
+                        hitPoint = origin;
+                        hitNormal = outward;
+                        bestCol = col;
+                        continue;
+                    }
 
                     if (h.distance < hitDist)
                     {
@@ -213,7 +264,8 @@ namespace MotionMath
 
             // For close / initial-overlap sphere hits (<= 0.10 m), Unity SphereCast may report a grazing
             // or inverted normal; compute outward horizontal normal from ClosestPoint / bounds.center.
-            if (col != null && (hitDist <= CloseContactNormalThreshold || flatNorm.sqrMagnitude < 0.0001f))
+            if (col != null && hitDist > 0f && SupportsClosestPoint(col)
+                && (hitDist <= CloseContactNormalThreshold || flatNorm.sqrMagnitude < 0.0001f))
             {
                 Bounds b = col.bounds;
                 Vector3 samplePt = new Vector3(rootPos.x, b.center.y, rootPos.z);
@@ -229,6 +281,133 @@ namespace MotionMath
                 }
             }
             return flatNorm;
+        }
+
+        private static float BrakeRamp(float dist)
+        {
+            return Mathf.Clamp01((dist - SafetyStopClearance) / (SafetyBrakeStartDist - SafetyStopClearance));
+        }
+
+        /// <summary>
+        /// Collider.ClosestPoint supports only box, sphere, capsule and convex mesh colliders. On others
+        /// Unity logs an error (which allocates) and returns the input point.
+        /// </summary>
+        private static bool SupportsClosestPoint(Collider col)
+        {
+            if (col is BoxCollider || col is SphereCollider || col is CapsuleCollider) return true;
+            MeshCollider mesh = col as MeshCollider;
+            return mesh != null && mesh.convex;
+        }
+
+        private static bool IsMovingIntoOverlap(Vector3 origin, Vector3 dir, float radius, Collider col, out Vector3 outward)
+        {
+            outward = Vector3.zero;
+            if (SupportsClosestPoint(col))
+            {
+                Vector3 refPt = col.ClosestPoint(origin);
+                outward = new Vector3(origin.x - refPt.x, 0f, origin.z - refPt.z);
+                if (outward.sqrMagnitude < 1e-6f)
+                {
+                    // Probe centre is inside the collider.
+                    Vector3 centre = col.bounds.center;
+                    outward = new Vector3(origin.x - centre.x, 0f, origin.z - centre.z);
+                }
+            }
+            else
+            {
+                // Non-convex mesh or terrain: look for a surface directly ahead.
+                RaycastHit ahead;
+                if (!col.Raycast(new Ray(origin, dir), out ahead, radius * 2f)) return false;
+                outward = new Vector3(ahead.normal.x, 0f, ahead.normal.z);
+            }
+
+            if (outward.sqrMagnitude < 1e-6f)
+            {
+                outward = -dir;
+                return true;
+            }
+            outward.Normalize();
+            return Vector3.Dot(dir, outward) < WallExitDotThreshold;
+        }
+
+        /// <summary>
+        /// Scores the desired heading and 8 headings around it by closeness to the goal times free
+        /// distance, then bends the winner parallel to the wall as it gets near.
+        /// Adds 24 sphere casts per scan (36 worst case in total), only while something is ahead.
+        /// </summary>
+        private bool TryContextSteer(
+            Vector3 rootPos,
+            float floorY,
+            Vector3 desiredDir,
+            Vector3 flatNorm,
+            bool hasFlatNorm,
+            float obsDist,
+            Transform selfRoot,
+            Transform ignoreRoot,
+            out Vector3 steerDir,
+            out float steerClear)
+        {
+            steerDir = desiredDir;
+            steerClear = obsDist;
+            float bestScore = (obsDist > MinSlotClearance) ? SlotScore(1f, obsDist) : 0f;
+            int bestSide = 0;
+
+            for (int i = 0; i < SlotAngles.Length; i++)
+            {
+                float rad = SlotAngles[i] * Mathf.Deg2Rad;
+                float cos = Mathf.Cos(rad);
+                float sin = Mathf.Sin(rad);
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float ss = sin * side;
+                    Vector3 dir = new Vector3(
+                        desiredDir.x * cos + desiredDir.z * ss, 0f, desiredDir.z * cos - desiredDir.x * ss);
+                    float clear = ProbeClearance(rootPos, floorY, dir, selfRoot, ignoreRoot);
+                    if (clear <= MinSlotClearance) continue;
+
+                    float score = SlotScore(cos, clear);
+                    if (side == _lastSide) score += SameSideBonus;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestSide = side;
+                        steerDir = dir;
+                        steerClear = clear;
+                    }
+                }
+            }
+
+            if (bestScore <= 0f) return false;
+            if (bestSide == 0) return true;
+            _lastSide = bestSide;
+
+            if (hasFlatNorm)
+            {
+                float inward = Vector3.Dot(steerDir, flatNorm);
+                if (inward < 0f)
+                {
+                    float keep = Mathf.Clamp01((obsDist - WallFollowDist) / WallFollowBlend);
+                    Vector3 bent = steerDir - flatNorm * (inward * (1f - keep));
+                    if (bent.sqrMagnitude > 0.0001f) steerDir = bent.normalized;
+                }
+            }
+            return true;
+        }
+
+        private static float SlotScore(float cosToGoal, float clear)
+        {
+            float free = Mathf.Clamp01((clear - SafetyStopClearance) / (ProbeRange - SafetyStopClearance));
+            return (0.5f + 0.5f * cosToGoal) * free;
+        }
+
+        private float ProbeClearance(Vector3 rootPos, float floorY, Vector3 dir, Transform selfRoot, Transform ignoreRoot)
+        {
+            Vector3 p;
+            Vector3 n;
+            float d;
+            Collider c;
+            return ProbeForward3Height(rootPos, floorY, dir, ProbeRange, selfRoot, ignoreRoot, out p, out n, out d, out c)
+                ? d : ProbeRange;
         }
 
         private bool TryCloseWallEscape(

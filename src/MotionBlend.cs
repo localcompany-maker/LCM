@@ -10,7 +10,8 @@ namespace MotionMath
     {
         public const float DefaultMaxCoreSpeed = 1.8f;
         public const float DefaultMaxLimbSpeed = 2.2f;
-        public const float DefaultWalkLimbSpeed = 3.0f;
+        // A swing foot peaks near 3.75x body speed, so this keeps up to about 1.45 m/s of walking.
+        public const float DefaultWalkLimbSpeed = 5.5f;
         public const float DefaultMaxAngularDegPerSec = 240f;
 
         /// <summary>
@@ -24,6 +25,7 @@ namespace MotionMath
         /// <summary>
         /// Advances a controller position using exponential smoothing, a smooth takeover ramp,
         /// and a hard linear velocity cap (core vs. limb).
+        /// maxSpeedOverride can only lower the cap; pass 0 to use the default.
         /// </summary>
         public static Vector3 SmoothStepPosition(
             Vector3 currentPos,
@@ -47,10 +49,6 @@ namespace MotionMath
             float limbCap = (isWalkingLimb && ramp >= 1f) ? DefaultWalkLimbSpeed : DefaultMaxLimbSpeed;
             float baseCap = isCoreController ? DefaultMaxCoreSpeed : limbCap;
             float speedLimit = (maxSpeedOverride > 0f) ? Mathf.Min(maxSpeedOverride, baseCap) : baseCap;
-            if (isWalkingLimb && ramp >= 1f && maxSpeedOverride > 0f)
-            {
-                speedLimit = Mathf.Min(Mathf.Max(maxSpeedOverride, DefaultWalkLimbSpeed), DefaultWalkLimbSpeed);
-            }
 
             float maxStep = speedLimit * Mathf.Lerp(0.25f, 1f, ramp) * safeDt;
             float distSqr = delta.sqrMagnitude;

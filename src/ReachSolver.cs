@@ -103,9 +103,10 @@ namespace MotionMath
 
         /// <summary>
         /// Evaluates whether a world-space foot target is viable in the given posture.
-        /// In seated posture, hip height is anchored (spine barely moves vertically), so the target
-        /// is clamped into the [abdomen2Y..neckY] band and a horizontal hip slide offset is computed
-        /// to keep the knee within its comfortable 15-25 deg bend window.
+        /// Viable means inside the [abdomen2Y..neckY] band with knee bend between 15 and 115 deg.
+        /// The 15-25 deg window is only about 1 cm deep, so it is a preference, not a pass/fail test:
+        /// recommendedHipSlide is the horizontal hip move that reaches it, and can be non-zero
+        /// even when this returns true. It is zero inside the window and grows continuously outside it.
         /// </summary>
         public bool EvaluateFootTargetViability(
             int posture,
@@ -135,30 +136,43 @@ namespace MotionMath
 
             Vector3 toTarget = clampedTarget - hipPos;
             float dist = toTarget.magnitude;
-            float midComfortReach = 0.5f * (minReach + maxReach);
+            float deepReach = TwoBoneReachForBend(_thighLength, _shinLength, MaxDeepKneeBendDeg);
 
             // Seated spine height is anchored; adjust horizontal hip distance to keep knee bend natural.
             Vector3 flatFwd = new Vector3(forwardDir.x, 0f, forwardDir.z);
             if (flatFwd.sqrMagnitude > 0.0001f) flatFwd.Normalize();
             else flatFwd = Vector3.forward;
 
-            if (dist > maxReach)
+            // Exact slide s along flatFwd so that |toTarget - s * flatFwd| equals the nearest comfortable reach.
+            float goal = Mathf.Clamp(dist, minReach, maxReach);
+            if (goal != dist)
             {
-                float deficit = dist - midComfortReach;
-                recommendedHipSlide = flatFwd * deficit;
-                clampedTarget = hipPos + toTarget.normalized * maxReach;
-                return false;
+                float along = Vector3.Dot(toTarget, flatFwd);
+                float disc = along * along - (dist * dist - goal * goal);
+                recommendedHipSlide = flatFwd * (along - Mathf.Sqrt(Mathf.Max(0f, disc)));
             }
-            if (dist < minReach)
+
+            if (dist > maxReach || dist < deepReach)
             {
-                float excess = midComfortReach - dist;
-                recommendedHipSlide = -flatFwd * excess;
-                Vector3 dir = (dist > 0.001f) ? (toTarget / dist) : flatFwd;
-                clampedTarget = hipPos + dir * minReach;
+                clampedTarget = ClampReachKeepingHeight(
+                    hipPos, toTarget, flatFwd, (dist > maxReach) ? maxReach : deepReach);
                 return false;
             }
 
             return inHeightBand;
+        }
+
+        /// <summary>
+        /// Moves a target horizontally onto the given reach radius, so clamping keeps its height.
+        /// </summary>
+        private static Vector3 ClampReachKeepingHeight(Vector3 hipPos, Vector3 toTarget, Vector3 flatFwd, float reach)
+        {
+            float dy = Mathf.Clamp(toTarget.y, -reach, reach);
+            Vector3 flat = new Vector3(toTarget.x, 0f, toTarget.z);
+            Vector3 dir = (flat.sqrMagnitude > 1e-6f) ? flat.normalized : flatFwd;
+            Vector3 result = hipPos + dir * Mathf.Sqrt(Mathf.Max(0f, reach * reach - dy * dy));
+            result.y = hipPos.y + dy;
+            return result;
         }
 
         /// <summary>
@@ -203,6 +217,25 @@ namespace MotionMath
         }
 
         /// <summary>
+        /// Foot height band the character has once seated. If the hips are already lowered this is the
+        /// live band used by EvaluateFootTargetViability. If standing, it is shifted down to chair height.
+        /// </summary>
+        public void EstimateSeatedFootBand(out float minY, out float maxY)
+        {
+            float minReach;
+            float maxReach;
+            ComputeComfortableFootEnvelope(out minReach, out maxReach, out minY, out maxY);
+
+            float hipHeight = _pelvisY - _floorY;
+            if (hipHeight > 0.85f * (_thighLength + _shinLength))
+            {
+                float drop = hipHeight - _shinLength * 1.2f;
+                minY -= drop;
+                maxY -= drop;
+            }
+        }
+
+        /// <summary>
         /// Recommends a viable posture for a target height relative to floorY.
         /// Avoids forcing impossible spine stretches from a seated anchor.
         /// </summary>
@@ -214,8 +247,11 @@ namespace MotionMath
 
             if (useFeet)
             {
-                if (normY >= 0.35f && normY <= 0.85f) return PostureSeated;
-                if (normY >= 0.10f && normY < 0.35f) return PostureReclined;
+                float minY;
+                float maxY;
+                EstimateSeatedFootBand(out minY, out maxY);
+                if (targetWorldY >= minY && targetWorldY <= maxY) return PostureSeated;
+                if (normY >= 0.10f && targetWorldY < minY) return PostureReclined;
                 return -1;
             }
 

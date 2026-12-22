@@ -4,3 +4,4 @@
 *.bak.cs
 .DS_Store
 Thumbs.db
+*.exe

@@ -12,7 +12,22 @@ namespace MotionMath
         public const float StylizedFullStrideLength = 1.12f;
         public const float MinStrideFrequencyHz = 0.35f;
 
+        // Fraction of the cycle each foot is planted. Stance is centred on phase PI, swing on phase 0.
+        public const float StanceDuty = 0.60f;
+        // Limits how fast stride length may change, so an abrupt stop or start does not snap the feet.
+        public const float MaxStrideChangePerSec = 3.0f;
+
         private float _gaitPhase;
+        private float _strideLength;
+        private bool _hasStride;
+
+        /// <summary>
+        /// Signed ground distance per full cycle, set by AdvancePhase. Negative when walking backward.
+        /// </summary>
+        public float StrideLength
+        {
+            get { return _strideLength; }
+        }
 
         public float GaitPhase
         {
@@ -23,17 +38,27 @@ namespace MotionMath
         public void ResetPhase()
         {
             _gaitPhase = 0f;
+            _strideLength = 0f;
+            _hasStride = false;
         }
 
         /// <summary>
         /// Advances the gait cycle matched to forward ground speed and full 2-step stride length.
-        /// Phase convention: sin(phase) = +1 at left heel-strike, cos(phase) = +1 at left mid-swing.
+        /// Phase convention: cos(phase) = +1 at left mid-swing, -1 at left mid-stance.
+        /// Left heel-strike is at 0.4 PI and left toe-off at 1.6 PI (60% stance).
         /// </summary>
         public float AdvancePhase(float forwardSpeed, bool stylizedWalk, float dt)
         {
             float fullStride = stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength;
             float strideFreq = Mathf.Max(MinStrideFrequencyHz, Mathf.Abs(forwardSpeed) / fullStride);
             _gaitPhase += strideFreq * Mathf.PI * 2f * dt;
+
+            // Distance actually covered per cycle. Below the minimum cadence the stride shortens,
+            // so planted feet still match ground speed.
+            _strideLength = Mathf.MoveTowards(
+                _strideLength, forwardSpeed / strideFreq, MaxStrideChangePerSec * Mathf.Max(0f, dt));
+            _hasStride = true;
+
             if (_gaitPhase > Mathf.PI * 200f)
             {
                 _gaitPhase -= Mathf.PI * 200f;
@@ -97,6 +122,8 @@ namespace MotionMath
         /// <summary>
         /// Computes a single foot target position and ankle pitch along the gait cycle.
         /// Pass sideSign = -1 for left foot (phase) and +1 for right foot (phase + PI).
+        /// Stride length comes from AdvancePhase (real ground speed), not from intensity; scaling it by
+        /// intensity would make planted feet slide. Intensity still scales lift and ankle pitch.
         /// </summary>
         public void EvaluateFootTarget(
             Vector3 rootPos,
@@ -116,12 +143,16 @@ namespace MotionMath
             float s = Mathf.Sin(legPhase);
             float c = Mathf.Cos(legPhase);
 
-            float strideHalf = (stylizedWalk ? 0.38f : 0.26f) * inten;
+            // Callers that drive GaitPhase directly get the nominal stride.
+            float stride = _hasStride
+                ? _strideLength
+                : (stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength) * inten;
             float stepLift = Mathf.Max(baseStepHeight, stylizedWalk ? 0.135f : 0.095f) * inten;
 
-            float zOffset = strideHalf * s;
-            float liftNorm = Mathf.Max(0f, c);
-            float liftY = Mathf.Pow(liftNorm, 0.85f) * stepLift;
+            float zOffset;
+            float liftNorm;
+            EvaluateFootCurve(legPhase, stride, out zOffset, out liftNorm);
+            float liftY = liftNorm * stepLift;
 
             Vector3 local = neutralFootLocal;
             local.z += zOffset;
@@ -150,6 +181,34 @@ namespace MotionMath
             float anklePitch = (heelStrikeDeg * strikeWindow + toeOffDeg * pushWindow) * inten;
 
             footRot = rootYaw * Quaternion.Euler(anklePitch, 0f, 0f) * neutralFootRot;
+        }
+
+        /// <summary>
+        /// Root-relative forward offset and normalized lift [0..1] of one foot.
+        /// Stance moves back linearly at exactly ground speed. Swing is a cubic Hermite whose end
+        /// velocities match stance, so the foot lands and leaves with zero world-space velocity.
+        /// </summary>
+        public static void EvaluateFootCurve(float legPhase, float strideLength, out float zOffset, out float liftNorm)
+        {
+            float cycle = Mathf.Repeat(legPhase / (Mathf.PI * 2f) - 0.5f * (1f - StanceDuty), 1f);
+            float half = 0.5f * StanceDuty * strideLength;
+
+            if (cycle < StanceDuty)
+            {
+                zOffset = half * (1f - 2f * cycle / StanceDuty);
+                liftNorm = 0f;
+                return;
+            }
+
+            float swingDuty = 1f - StanceDuty;
+            float t = (cycle - StanceDuty) / swingDuty;
+            float t2 = t * t;
+            float t3 = t2 * t;
+            float endSlope = -strideLength * swingDuty;
+            zOffset = half * (6f * t2 - 4f * t3 - 1f) + endSlope * (2f * t3 - 3f * t2 + t);
+
+            float bump = 4f * t * (1f - t);
+            liftNorm = bump * bump;
         }
 
         /// <summary>
