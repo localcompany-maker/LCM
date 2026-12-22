@@ -35,6 +35,7 @@ namespace MotionMath
         public int ObstacleLayers = ~0;
 
         private readonly float[] _slotClear = new float[8];
+        private Transform _secondaryIgnoreRoot; // set only during the overload below
         private float _nextScanTime;
         private float _keepSideUntil;
         private int _hitHeight; // probe height index of the nearest hit
@@ -220,6 +221,31 @@ namespace MotionMath
         }
 
         /// <summary>
+        /// Same, but also ignores secondaryIgnoreRoot (for example the seat the character just left).
+        /// Pass null when it is no longer needed.
+        /// </summary>
+        public void EvaluateSteering(
+            float nowTime,
+            Vector3 rootPos,
+            float floorY,
+            Vector3 desiredDir,
+            float currentForwardSpeed,
+            bool enableAvoidance,
+            Transform selfRoot,
+            Transform ignoreRoot,
+            Transform secondaryIgnoreRoot,
+            out Vector3 outDir,
+            out float outBrakeScale,
+            out bool outBlocked,
+            out float outHitDist)
+        {
+            _secondaryIgnoreRoot = secondaryIgnoreRoot;
+            EvaluateSteering(nowTime, rootPos, floorY, desiredDir, currentForwardSpeed, enableAvoidance,
+                selfRoot, ignoreRoot, out outDir, out outBrakeScale, out outBlocked, out outHitDist);
+            _secondaryIgnoreRoot = null;
+        }
+
+        /// <summary>
         /// Zero-GC 3-height SphereCastNonAlloc forward probe (shin, hip, chest).
         /// Rejects floor plane hits and self/ignored collider hierarchies.
         /// </summary>
@@ -285,7 +311,8 @@ namespace MotionMath
                 Collider col = h.collider;
                 if (col == null || !col.enabled || col.isTrigger) continue;
                 if (h.normal.y > 0.65f && h.point.y < floorY + 0.15f) continue; // reject floor plane
-                if (IsChildOf(col.transform, selfRoot) || IsChildOf(col.transform, ignoreRoot)) continue;
+                if (IsChildOf(col.transform, selfRoot) || IsChildOf(col.transform, ignoreRoot)
+                    || IsChildOf(col.transform, _secondaryIgnoreRoot)) continue;
 
                 Vector3 normal = h.normal;
                 Vector3 point = h.point;

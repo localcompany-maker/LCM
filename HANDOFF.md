@@ -1,7 +1,7 @@
 # LCM handoff: AI-controlled character in Unity
 
 **Goal:** a local LLM (Ollama) controls a character in Unity.
-**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 36 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
+**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, pass 37 checks outside Unity and have **not been run in Unity yet**. The AI command layer is not built.
 
 **Do this first**
 
@@ -32,6 +32,10 @@ Also added: a test runner in `tests~/`, and README updates.
 - **Update footstep sounds or events.** Left heel-strike is now at phase `0.4 PI` (was `0.5 PI`) and left toe-off at `1.6 PI`. The right foot is `PI` later.
 - **Tell `ReachSolver` the current posture.** Use the new `UpdateSkeletonMetrics` overload with `currentPosture` as the last argument. Without it, posture is guessed from hip height, which fails on tall stools.
 - **Set `ObstacleLayers`** to skip character layers if you can. It saves physics time.
+- **Use a foot smoothing rate of at least 60 /s once takeover is done,** or no smoothing. At 18–25 /s, feet land short and then slide 4–7 cm per step at 0.85 m/s (8–12 cm at 1.2 m/s). At 60 /s it is 1–2 cm.
+- **Ramp speed down over about 0.15 s when blocked,** instead of setting it to 0. An instant stop makes the feet jump, and the ramp covers only about 6 cm.
+- **After standing up, pass the old seat as `secondaryIgnoreRoot`** in the new `EvaluateSteering` overload. Drop it after about 2.5 s.
+- **Report `blocked`** after 1 s of continuous `outBlocked`, or after 8 s without getting at least 0.15 m closer than the closest point so far. A 3.5 s window gave up on 74 of 570 successful walks in the random rooms; this rule gave up on 5 and still caught all 30 stuck ones.
 - **Keep your 0.3 s speed ramp.** Stride now follows speed exactly, so an instant speed change makes the feet jump.
 - **Treat `recommendedHipSlide` as a suggestion.** It can be non-zero even when the foot target is viable.
 - **Check seated actions.** `SelectViablePosture` now picks seated for foot targets at about 0.69–1.02 m with the default skeleton while standing (was about 0.54–1.31 m).

@@ -56,6 +56,19 @@ public static class Tests
         Check("non-convex corner off to the side is seen", side, "hit " + side);
     }
 
+    // Old seat and target chair are both ignored; a wall behind them is not.
+    static void SecondIgnore()
+    {
+        BoxCollider seat = new BoxCollider(), chair = new BoxCollider(); Box(-3, 3, .3f, .6f, 2, seat); Box(-3, 3, .8f, 1, 2, chair);
+        Vector3 d; float b, h; bool with, without, wall, after; ObstacleSteer s = new ObstacleSteer();
+        s.EvaluateSteering(1, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, out d, out b, out without, out h);
+        s.EvaluateSteering(2, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, seat.transform, out d, out b, out with, out h);
+        s.EvaluateSteering(3, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, out d, out b, out after, out h);
+        Box(-3, 3, .5f, .7f, 2, new BoxCollider());
+        s.EvaluateSteering(4, Vector3.zero, 0, Vector3.forward, .5f, false, null, chair.transform, seat.transform, out d, out b, out wall, out h);
+        Physics.World.Clear(); Check("second ignored object", without && !with && after && wall, "seat blocks without it, not with it; wall still blocks");
+    }
+
     static void CrowdedBuffer()
     {
         Transform self = new Transform(); for (int i = 0; i < 60; i++) { BoxCollider b = new BoxCollider(); b.transform = self; Box(-.1f, .1f, -.1f, .1f, 2, b); }
@@ -173,7 +186,7 @@ public static class Tests
         float a1 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, .999f, false, true, 0, .01f).x, a2 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, 1, false, true, 0, .01f).x;
         Check("no speed jump when takeover ends", Mathf.Abs(a2 - a1) / .01f < .05f, "jump " + (Mathf.Abs(a2 - a1) / .01f).ToString("F2") + " m/s");
 
-        StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); CrowdedBuffer();
+        StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); SecondIgnore(); CrowdedBuffer();
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); return fails;
     }
 }
