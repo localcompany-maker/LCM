@@ -1,5 +1,7 @@
 # Procedural Character Motion Math Review Bundle
 
+**Start here:** [HANDOFF.md](HANDOFF.md) lists what changed, what to test, open questions and next steps.
+
 Standalone C# math modules extracted from a procedural humanoid locomotion and IK controller for external mathematical and algorithmic review.
 
 All modules depend only on `System` and `UnityEngine` (`Vector3`, `Quaternion`, `Mathf`, `Physics`, `Collider`, `Transform`) with zero application-specific framework dependencies.
