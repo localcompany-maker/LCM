@@ -19,7 +19,7 @@ Any suggested improvements must respect the following target runtime constraints
 ### 1. `src/GaitMath.cs` — Bipedal Gait & Foot-Placing Kinematics
 - **Current approach:** 60% stance / 40% swing foot curve (linear stance matched to ground speed, cubic Hermite swing), inverted-pendulum vertical bob (`-Abs(sin)`), lateral pelvis sway, contrapposto chest counter-rotation, knee pole hints, and opposing arm pendulum swing.
 - **Review questions:**
-  - How can we eliminate residual foot-slide during pivot turns and speed transitions without introducing foot-lock popping?
+  - `src/FootLock.cs` holds planted feet in world space and steps when turning on the spot. How should the physics joint be driven so the real foot matches it?
   - What is the cleanest analytical 2-bone leg IK + ankle-pitch formulation for a 90 Hz VR budget?
 
 ### 2. `src/MotionBlend.cs` — Controller Smoothing & Transition Dynamics

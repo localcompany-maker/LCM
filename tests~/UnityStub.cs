@@ -51,6 +51,8 @@ namespace UnityEngine
         public const float PI = 3.14159274f; public const float Deg2Rad = PI / 180f;
         public static float Sin(float f) { return (float)Math.Sin(f); }
         public static float Cos(float f) { return (float)Math.Cos(f); }
+        public const float Rad2Deg = 180f / PI;
+        public static float Atan2(float a, float b) { return (float)Math.Atan2(a, b); }
         public static float Sqrt(float f) { return (float)Math.Sqrt(f); }
         public static float Exp(float f) { return (float)Math.Exp(f); }
         public static float Pow(float a, float b) { return (float)Math.Pow(a, b); }

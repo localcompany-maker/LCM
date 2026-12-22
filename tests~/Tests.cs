@@ -49,6 +49,40 @@ public static class Tests
         Check("ankle flat in mid-stance" + (sign < 0 ? ", backward" : ""), flat < .05f && jump < .3f && land * sign < 0, "mid-stance " + flat.ToString("F1") + " deg, landing " + land.ToString("F0") + " deg, largest step " + jump.ToString("F2"));
     }
 
+    // Speed and heading over time -> planted feet must not move, turn little, and never both leave the floor.
+    static void Lock(string name, float speed, float stopAt, float turnDeg, float turnRate, float seconds, float maxPivot)
+    {
+        GaitMath g = new GaitMath(); FootLock[] lk = new FootLock[] { new FootLock(), new FootLock() }; Vector3[] last = new Vector3[2]; float[] lastYaw = new float[2], pivot = new float[2]; bool[] was = new bool[2];
+        float dt = 1f / 90, slip = 0, worstPivot = 0, jump = 0, twist = 0, air = 0, off = 0; int landings = 0, lateSteps = 0; Vector3 pos = Vector3.zero;
+        for (int i = 0; i < seconds * 90; i++)
+        {
+            float t = i * dt, v = speed * Mathf.Clamp01(t / .3f) * Mathf.Clamp01((stopAt - t) / .3f), y = turnDeg < 0 ? t * turnRate : Mathf.Clamp((t - 1) * turnRate, 0, turnDeg); Quaternion yaw = Quaternion.Euler(0, y, 0);
+            pos = pos + yaw * Vector3.forward * (v * dt); g.AdvancePhase(v, false, dt); int up = 0; off = 0;
+            for (int k = 0; k < 2; k++)
+            {
+                float side = k == 0 ? -1 : 1, ph = g.GaitPhase + k * Mathf.PI; Vector3 raw, f; Quaternion q;
+                g.EvaluateFootTarget(pos, yaw, new Vector3(side * .1f, .08f, 0), I, 0, ph, side, .1f, Mathf.Clamp01(Mathf.Abs(v) / .4f), false, out raw, out q);
+                lk[k].Evaluate(raw, q, yaw, ph, v, .08f, lk[1 - k], dt, out f, out q);
+                Vector3 fw = q * Vector3.forward; float fy = Mathf.Atan2(fw.x, fw.z) * Mathf.Rad2Deg; bool pl = lk[k].IsPlanted;
+                if (pl && was[k]) { slip = Mathf.Max(slip, (f - last[k]).magnitude); pivot[k] += Mathf.Abs(Mathf.Repeat(fy - lastYaw[k] + 180, 360) - 180); worstPivot = Mathf.Max(worstPivot, pivot[k]); } else pivot[k] = 0;
+                if (pl && !was[k] && i > 0) { landings++; if (t > seconds - 1) lateSteps++; }
+                if (i > 0) jump = Mathf.Max(jump, (f - last[k]).magnitude); if (!pl) up++;
+                twist = Mathf.Max(twist, Mathf.Abs(Mathf.Repeat(fy - y + 180, 360) - 180)); off = Mathf.Max(off, new Vector3(f.x - raw.x, 0, f.z - raw.z).magnitude); last[k] = f; lastYaw[k] = fy; was[k] = pl;
+            }
+            if (up == 2) air += dt;
+        }
+        bool settles = speed == 0 || stopAt < 90;
+        Check("foot lock: " + name, slip < .0005f && worstPivot <= maxPivot && jump < .06f && air < .05f && landings > 1 && (!settles || (lateSteps == 0 && off < .081f)), "slip " + (slip * 100).ToString("F2") + " cm, pivot " + worstPivot.ToString("F0") + " deg, twist " + twist.ToString("F0") + " deg, both up " + air.ToString("F2") + " s, largest step " + (jump * 100).ToString("F1") + " cm, landings " + landings);
+    }
+
+    static void LockReset()
+    {
+        FootLock l = new FootLock(); Vector3 f; Quaternion q; l.Evaluate(new Vector3(0, .08f, 0), I, I, Mathf.PI, 0, .08f, null, .011f, out f, out q);
+        l.Evaluate(new Vector3(5, .08f, 0), I, I, Mathf.PI, 0, .08f, null, .011f, out f, out q); bool jumped = Mathf.Abs(f.x - 5) < .001f;
+        l.Reset(); l.Evaluate(new Vector3(5.5f, .08f, 0), I, I, Mathf.PI, 0, .08f, null, .011f, out f, out q);
+        Check("foot lock: teleport and Reset", jumped && Mathf.Abs(f.x - 5.5f) < .001f && l.IsPlanted, "foot follows the body");
+    }
+
     static void SideMesh()
     {
         MeshCollider m = new MeshCollider(); m.min = new Vector3(.1f, 0, .1f); m.max = new Vector3(1, 2, 1); Physics.World.Add(m); Vector3 p, n; float d; Collider c;
@@ -203,6 +237,9 @@ public static class Tests
         float a1 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, .999f, false, true, 0, .01f).x, a2 = MotionBlend.SmoothStepPosition(Vector3.zero, new Vector3(9, 0, 0), 50, 1, false, true, 0, .01f).x;
         Check("no speed jump when takeover ends", Mathf.Abs(a2 - a1) / .01f < .05f, "jump " + (Mathf.Abs(a2 - a1) / .01f).ToString("F2") + " m/s");
 
+        Lock("straight walk", .85f, 99, 0, 0, 8, 1); Lock("fast walk", 1.2f, 99, 0, 0, 8, 1); Lock("backward walk", -.5f, 99, 0, 0, 8, 1); Lock("slow walk", .2f, 99, 0, 0, 10, 1);
+        Lock("walk, stop, settle", .85f, 3.1f, 0, 0, 6, 1); Lock("turn 90 on the spot, 120 deg/s", 0, 99, 90, 120, 4, 30); Lock("turn 180 on the spot, 120 deg/s", 0, 99, 180, 120, 5, 30); Lock("turn 180 on the spot, 210 deg/s", 0, 99, 180, 210, 5, 60);
+        Lock("walk a 1 m circle", .85f, 99, -1, 48.7f, 8, 1); Lock("walk and turn 90", .85f, 99, 90, 210, 5, 60); LockReset();
         StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); SecondIgnore(); WideWall(); CrowdedBuffer();
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); return fails;
     }
