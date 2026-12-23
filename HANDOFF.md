@@ -1,7 +1,7 @@
 # LCM handoff: AI-controlled character in Unity
 
 **Goal:** a local LLM (Ollama) controls a character in Unity.
-**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, and pass 51 checks outside Unity. The second live Unity test (commit `99881a9`) passed 5 of 5 steps. Foot locking was added after that and has **not been run in Unity yet**. The AI command layer is not built.
+**Status, 22 December 2026:** motion fixes are on the branch `fix/motion-math-v1`, not merged. They include fixes from the review in issue #1, and pass 59 checks outside Unity. The second live Unity test (commit `99881a9`) passed 5 of 5 steps. Foot locking was added after that and has **not been run in Unity yet**. The AI command layer is not built.
 
 **Do this first**
 

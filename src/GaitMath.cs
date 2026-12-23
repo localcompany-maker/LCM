@@ -18,6 +18,11 @@ namespace MotionMath
         // Only limits sudden speed changes, so the feet do not jump. A 0.3 s ramp to walking speed stays below it.
         public const float MaxStrideChangePerSec = 9.0f;
 
+        // (thigh + shin) / DefaultLegLength. Scales stride, step height, foot spacing, sway and bob.
+        // Set it once per character. 1 = the rig these numbers were tuned on.
+        public const float DefaultLegLength = 0.82f;
+        public float LegScale = 1f;
+
         private float _gaitPhase;
         private float _strideLength;
         private bool _hasStride;
@@ -52,7 +57,7 @@ namespace MotionMath
         public float AdvancePhase(float forwardSpeed, bool stylizedWalk, float dt)
         {
             float safeDt = Mathf.Max(0f, dt);
-            float fullStride = stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength;
+            float fullStride = (stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength) * LegScale;
             float strideFreq = Mathf.Max(MinStrideFrequencyHz, Mathf.Abs(forwardSpeed) / fullStride);
             _gaitPhase += strideFreq * Mathf.PI * 2f * safeDt;
 
@@ -95,8 +100,8 @@ namespace MotionMath
             float s = Mathf.Sin(_gaitPhase);
             float c = Mathf.Cos(_gaitPhase);
 
-            float hipSwayAmp = (stylizedWalk ? 0.080f : 0.035f) * inten;
-            float hipBobAmp = (stylizedWalk ? 0.017f : 0.013f) * inten;
+            float hipSwayAmp = (stylizedWalk ? 0.080f : 0.035f) * inten * LegScale;
+            float hipBobAmp = (stylizedWalk ? 0.017f : 0.013f) * inten * LegScale;
             float hipRollDeg = (stylizedWalk ? 9.5f : 4.0f) * inten;
             float pelvisRollDeg = (stylizedWalk ? 11.5f : 4.0f) * inten;
             float hipYawDeg = (stylizedWalk ? 13.0f : 5.0f) * inten;
@@ -146,8 +151,8 @@ namespace MotionMath
             // Callers that drive GaitPhase directly get the nominal stride.
             float stride = _hasStride
                 ? _strideLength
-                : (stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength) * inten;
-            float stepLift = Mathf.Max(baseStepHeight, stylizedWalk ? 0.135f : 0.095f) * inten;
+                : (stylizedWalk ? StylizedFullStrideLength : NaturalFullStrideLength) * inten * LegScale;
+            float stepLift = Mathf.Max(baseStepHeight, (stylizedWalk ? 0.135f : 0.095f) * LegScale) * inten;
 
             float zOffset;
             float liftNorm;
@@ -160,13 +165,13 @@ namespace MotionMath
             if (stylizedWalk)
             {
                 // Narrow centerline track with mid-swing lateral clearance so ankles do not clip.
-                float targetX = -sideSign * 0.025f;
-                float swingClearance = sideSign * 0.045f * liftNorm;
+                float targetX = -sideSign * 0.025f * LegScale;
+                float swingClearance = sideSign * 0.045f * liftNorm * LegScale;
                 local.x = Mathf.Lerp(local.x, targetX + swingClearance, inten);
             }
             else
             {
-                float targetX = sideSign * 0.095f;
+                float targetX = sideSign * 0.095f * LegScale;
                 local.x = Mathf.Lerp(local.x, targetX, inten * 0.6f);
             }
 
@@ -182,7 +187,7 @@ namespace MotionMath
                 : Smooth01((cycle - 0.82f) / 0.18f);
             float pushWindow = Smooth01((cycle - 0.50f) / 0.12f) * (1f - Smooth01((cycle - 0.62f) / 0.16f));
             // Tiny steps get little pitch, so changing direction does not flip the ankle.
-            float pitchScale = Mathf.Clamp01(Mathf.Abs(stride) / (0.25f * NaturalFullStrideLength)) * inten;
+            float pitchScale = Mathf.Clamp01(Mathf.Abs(stride) / (0.25f * NaturalFullStrideLength * LegScale)) * inten;
             float heelStrikeDeg = stylizedWalk ? -18f : -11f;
             float toeOffDeg = stylizedWalk ? 26f : 15f;
             float anklePitch = (heelStrikeDeg * strikeWindow + toeOffDeg * pushWindow) * pitchScale;

@@ -30,6 +30,8 @@ namespace UnityEngine
     {
         public float x, y, z, w;
         public Quaternion(float a, float b, float c, float d) { x = a; y = b; z = c; w = d; }
+        public static Quaternion Inverse(Quaternion q) { return new Quaternion(-q.x, -q.y, -q.z, q.w); }
+        public static Quaternion AngleAxis(float d, Vector3 a) { a = a.normalized; return Axis(a.x, a.y, a.z, d); }
         public static Quaternion identity { get { return new Quaternion(0, 0, 0, 1); } }
         static Quaternion Axis(float x, float y, float z, float deg)
         { float h = deg * Mathf.Deg2Rad / 2, s = Mathf.Sin(h); return new Quaternion(x * s, y * s, z * s, Mathf.Cos(h)); }
@@ -54,6 +56,7 @@ namespace UnityEngine
         public const float Rad2Deg = 180f / PI;
         public static float Atan2(float a, float b) { return (float)Math.Atan2(a, b); }
         public static float Sqrt(float f) { return (float)Math.Sqrt(f); }
+        public static float Acos(float f) { return (float)Math.Acos(f); }
         public static float Exp(float f) { return (float)Math.Exp(f); }
         public static float Pow(float a, float b) { return (float)Math.Pow(a, b); }
         public static float Abs(float f) { return Math.Abs(f); }

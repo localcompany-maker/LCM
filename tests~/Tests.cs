@@ -83,6 +83,56 @@ public static class Tests
         Check("foot lock: teleport and Reset", jumped && Mathf.Abs(f.x - 5.5f) < .001f && l.IsPlanted, "foot follows the body");
     }
 
+    static System.Random rnd = new System.Random(5);
+    static float U(float a, float b) { return a + (b - a) * (float)rnd.NextDouble(); }
+    static Vector3 V(float s) { return new Vector3(U(-s, s), U(-s, s), U(-s, s)); }
+    static Quaternion Q() { return Quaternion.Euler(U(-180, 180), U(-180, 180), U(-180, 180)); }
+
+    // Same walk for short, normal and long legs: no slide, and the hip height rule never overstretches a leg.
+    static void Legs(float leg)
+    {
+        GaitMath g = new GaitMath(); g.LegScale = leg / GaitMath.DefaultLegLength; float v = .85f * Mathf.Sqrt(g.LegScale), dt = 1f / 90, z = 0, slide = 0, stretch = 0, low = 9, high = 0, hipJump = 0, lastHip = -1, maxLeg = .996f * leg; Vector3[] last = new Vector3[2];
+        for (int i = 0; i < 900; i++)
+        {
+            z += v * dt; g.AdvancePhase(v, false, dt); float hip = 9; Vector3[] f = new Vector3[2]; Vector3[] h = new Vector3[2]; bool[] down = new bool[2];
+            for (int k = 0; k < 2; k++)
+            {
+                float s = k == 0 ? -1 : 1; Quaternion q; g.EvaluateFootTarget(new Vector3(0, 0, z), I, new Vector3(s * .1f, .08f, 0), I, 0, g.GaitPhase + k * Mathf.PI, s, 0, 1, false, out f[k], out q);
+                h[k] = new Vector3(s * .09f, 0, z); down[k] = f[k].y < .0801f; if (down[k]) hip = Mathf.Min(hip, ReachMath.MaxHipHeight(h[k], f[k], maxLeg));
+                if (i > 200 && down[k] && last[k].y < .0801f) slide = Mathf.Max(slide, Mathf.Abs(f[k].z - last[k].z) / dt); last[k] = f[k];
+            }
+            if (i > 200)
+            {
+                for (int k = 0; k < 2; k++) if (down[k]) { h[k].y = hip; stretch = Mathf.Max(stretch, (h[k] - f[k]).magnitude - maxLeg); }
+                low = Mathf.Min(low, hip); high = Mathf.Max(high, hip); hipJump = Mathf.Max(hipJump, Mathf.Abs(hip - lastHip));
+            }
+            lastHip = hip;
+        }
+        Check("legs of " + leg.ToString("F2") + " m", slide < .03f && stretch < 1e-4f && Mathf.Abs(g.StrideLength - .9f * g.LegScale) < .001f, "stride " + g.StrideLength.ToString("F2") + " m, slide " + slide.ToString("F3") + " m/s, hip limit " + low.ToString("F2") + "-" + high.ToString("F2") + " m, largest hip step " + (hipJump * 100).ToString("F1") + " cm");
+    }
+
+    static void Reach()
+    {
+        float contact = 0, surface = 0, bones = 0, swing = 0;
+        for (int i = 0; i < 20000; i++)
+        {
+            Vector3 a = V(1), b = a + V(.2f), p, n, ab = b - a; float rad = U(.01f, .05f); ReachMath.CapsuleSurfacePoint(a, b, rad, a + V(.5f), out p, out n);
+            float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude); surface = Mathf.Max(surface, Mathf.Abs((p - a - ab * t).magnitude - rad));
+            Quaternion par = Q(), rest = Q(), c = ReachMath.ClampRelative(Q(), par, rest, Vector3.forward, 50, 70); Vector3 off = V(.1f);
+            contact = Mathf.Max(contact, (ReachMath.PositionForContact(p, c, off) + c * off - p).magnitude);
+            swing = Mathf.Max(swing, Mathf.Acos(Mathf.Clamp((Quaternion.Inverse(par * rest) * c * Vector3.forward).z, -1, 1)) * Mathf.Rad2Deg);
+            Vector3 s = V(.3f), w = s + V(.5f), e; ReachMath.SolveElbow(s, ref w, s + V(1), .28f, .25f, .5f, out e);
+            bones = Mathf.Max(bones, Mathf.Max(Mathf.Abs((e - s).magnitude - .28f), Mathf.Abs((e - w).magnitude - .25f)));
+        }
+        Check("reach: contact point lands on the capsule", contact < 1e-5f && surface < 1e-5f, "error " + (contact * 1000).ToString("F4") + " mm");
+        Check("reach: bone lengths and joint limits hold", bones < 2e-4f && swing < 50.1f, "bone error " + (bones * 1000).ToString("F2") + " mm, swing " + swing.ToString("F1") + " of 50 deg");
+        Vector3 hip = new Vector3(0, .93f, 0), ch = new Vector3(0, 1.2f, 0), sh = new Vector3(.17f, 1.36f, 0), goal = new Vector3(.17f, .9f, .45f);
+        Quaternion q1 = ReachMath.LeanToReach(hip, sh, goal, .47f, .65f, 35); ch = hip + q1 * (ch - hip); sh = hip + q1 * (sh - hip); Quaternion q2 = ReachMath.LeanToReach(ch, sh, goal, .47f, 1, 20); sh = ch + q2 * (sh - ch);
+        Check("reach: hips then chest lean is exact", Mathf.Abs((goal - sh).magnitude - .47f) < 1e-3f, "shoulder to wrist " + (goal - sh).magnitude.ToString("F3") + " m, wanted 0.470");
+        float d1 = ReachMath.StandDistance(.47f, 0), d2 = ReachMath.StandDistance(.47f, .46f), d3 = ReachMath.StandDistance(.47f, .6f); Check("reach: standing distance", Mathf.Abs(d1 - .47f) < 1e-4f && Mathf.Abs(d2 - .0964f) < 1e-3f && d3 == 0, d1.ToString("F2") + ", " + d2.ToString("F2") + ", " + d3.ToString("F2") + " m");
+        Vector3 hj = new Vector3(0, 0, 0); float rock = Mathf.Min(ReachMath.MaxHipHeight(hj, new Vector3(-.1f, .08f, 0), .817f), ReachMath.MaxHipHeight(hj, new Vector3(.1f, .23f, 0), .817f)); Check("one foot on a 15 cm box: hips follow the lower foot", Mathf.Abs(rock - .8909f) < 1e-3f, "hip limit " + rock.ToString("F3") + " m");
+    }
+
     static void SideMesh()
     {
         MeshCollider m = new MeshCollider(); m.min = new Vector3(.1f, 0, .1f); m.max = new Vector3(1, 2, 1); Physics.World.Add(m); Vector3 p, n; float d; Collider c;
@@ -240,6 +290,7 @@ public static class Tests
         Lock("straight walk", .85f, 99, 0, 0, 8, 1); Lock("fast walk", 1.2f, 99, 0, 0, 8, 1); Lock("backward walk", -.5f, 99, 0, 0, 8, 1); Lock("slow walk", .2f, 99, 0, 0, 10, 1);
         Lock("walk, stop, settle", .85f, 3.1f, 0, 0, 6, 1); Lock("turn 90 on the spot, 120 deg/s", 0, 99, 90, 120, 4, 30); Lock("turn 180 on the spot, 120 deg/s", 0, 99, 180, 120, 5, 30); Lock("turn 180 on the spot, 210 deg/s", 0, 99, 180, 210, 5, 60);
         Lock("walk a 1 m circle", .85f, 99, -1, 48.7f, 8, 1); Lock("walk and turn 90", .85f, 99, 90, 210, 5, 60); LockReset();
+        Legs(.70f); Legs(.82f); Legs(.95f); Reach();
         StartUp(1); StartUp(-1); Ankles(1); Ankles(-1); SideMesh(); SecondIgnore(); WideWall(); CrowdedBuffer();
         Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED"); return fails;
     }
